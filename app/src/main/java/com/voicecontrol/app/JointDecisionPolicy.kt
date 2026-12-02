@@ -33,7 +33,7 @@ internal object JointDecisionPolicy {
         is CommandRouting.Decision.TapNumber, is CommandRouting.Decision.GridTapCell,
         is CommandRouting.Decision.GridLongPress, is CommandRouting.Decision.LongPressNumber,
         is CommandRouting.Decision.LongPressText, is CommandRouting.Decision.TapText,
-        is CommandRouting.Decision.Replace, is CommandRouting.Decision.Repeat -> null
+        is CommandRouting.Decision.TextEdit, is CommandRouting.Decision.Repeat -> null
         is CommandRouting.Decision.GridZoom, is CommandRouting.Decision.Ambiguous,
         is CommandRouting.Decision.NoMatch -> null
         null -> null

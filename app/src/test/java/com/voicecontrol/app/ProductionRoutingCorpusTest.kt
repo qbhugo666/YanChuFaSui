@@ -24,6 +24,36 @@ import java.io.File
  */
 class ProductionRoutingCorpusTest {
 
+    @Test fun bareLauncherAndAnswerNamesReachTextSelectionWithOrWithoutNumbers() {
+        for (word in listOf("QQ", "微信", "下一个")) {
+            for (ctx in listOf(ctxDefault, ctxLabels)) {
+                assertEquals(CommandRouting.Decision.TapText(word), CommandRouting.planCommand(word, ctx, matcher))
+            }
+        }
+    }
+
+    @Test fun `停用点一下且不经模糊兜底误触双击`() {
+        for (text in listOf("点一下", "点一下点一下", "点一下。", "点 一 下")) {
+            assertTrue(CommandMatcher.isRetiredTapAlias(text))
+            assertNull(matcher.matchExact(text))
+            assertNull(matcher.matchStrict(text))
+            assertNull(matcher.matchFuzzy(text))
+        }
+        assertFalse(productionJson().contains("\"点一下\""))
+        for (text in listOf("轻点", "单击")) assertEquals("tap", matcher.matchStrict(text)?.action)
+        assertEquals("double_tap", matcher.matchStrict("点两下")?.action)
+        for (n in listOf(1, 4, 18, 24)) {
+            val decision = CommandRouting.planCommand("点击$n", ctxLabels, matcher)
+            assertTrue(decision is CommandRouting.Decision.TapNumber)
+            assertEquals(n, (decision as CommandRouting.Decision.TapNumber).number)
+        }
+        assertFalse(CommandMatcher.isRetiredTapAlias("点击屏幕"))
+        // 历史录音“电起秀”曾经近音命中点一下，删词后不得转投双击。
+        assertNull(matcher.matchFuzzy("电起秀"))
+        // 原先两候选歧义而不执行，删掉一个候选不能让另一个动作意外生效。
+        assertNull(matcher.matchFuzzy("电视号"))
+    }
+
     private fun productionJson(): String {
         val candidates = listOf(
             File("src/main/assets/commands.json"),

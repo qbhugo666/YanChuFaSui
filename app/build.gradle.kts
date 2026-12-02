@@ -37,7 +37,7 @@ val decisionAssetNames = listOf(
     "nn_number_pair4_10.onnx", "nn_number_pair4_10_meta.json",
     "libonnxruntime_120_arm32.so", "libonnxruntime_120_arm64.so",
 )
-val speechAssetNames = listOf("sensevoice.int8.onnx", "silero_vad.onnx", "tokens.txt", "commands.json")
+val speechAssetNames = listOf("sensevoice.int8.onnx", "silero_vad.onnx", "tokens.txt", "commands.json", "dictation_terms.tsv")
 
 android {
     namespace = "com.voicecontrol.app"
@@ -47,8 +47,8 @@ android {
         applicationId = "com.voicecontrol.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 161
-        versionName = "0.59.3"
+        versionCode = 174
+        versionName = "0.59.16"
 
         // 只打包真机需要的两种 ARM 架构，减小 APK 体积
         // （arm64-v8a = 现代手机；armeabi-v7a = 老旧 32 位手机）
@@ -95,7 +95,8 @@ android {
 
     // 大模型文件放在 assets，禁止压缩（模型本身已是压缩格式，再压会拖慢加载）
     androidResources {
-        noCompress += listOf("onnx", "txt", "fst", "so")
+        // so 必须允许压缩，否则会覆盖下方 useLegacyPackaging 的兼容方案。
+        noCompress += listOf("onnx", "txt", "fst")
         ignoreAssetsPatterns += decisionAssetNames + "audio_decision_assets.sha256"
         // 发布隐私检查：开发录音夹具只保留在本机，不进入安装包。
         ignoreAssetsPatterns += listOf("*.wav", "*.mp3", "*.m4a", "*.pcm")
@@ -103,6 +104,9 @@ android {
 
     // 安全回退包：sherpa 原始 AAR 的 ORT 1.27.1 必须供主语音链路使用。
     packaging {
+        // 2026-11-05：AGP 8.2 的未压缩库只有 4KB ZIP 对齐，触发 Android 兼容性警告。
+        // 使用官方旧工具链兼容方案，由安装器解压库；不更换语音库或模型。
+        jniLibs.useLegacyPackaging = true
         jniLibs.pickFirsts += "lib/**/libonnxruntime.so"
         // Java API留作旧代码的编译依赖；二审专用JNI桥已无运行调用。
         jniLibs.excludes += "lib/**/libonnxruntime4j_jni.so"
@@ -211,13 +215,14 @@ val generateDecisionAssetManifest = tasks.register("generateAudioDecisionAssetMa
 val verifySpeechAssets = tasks.register("verifySpeechAssets") {
     doLast {
         check(speechAssetNames.all { decisionAssetSource.resolve(it).isFile && decisionAssetSource.resolve(it).length() > 0L }) {
-            "普通识别模型、VAD、tokens或命令词表缺失，拒绝打包。"
+            "普通语音模型、VAD 或词表缺失，拒绝打包。"
         }
     }
 }
 tasks.named("preBuild").configure { dependsOn(verifySpeechAssets) }
 // 回放JSON不是源码；显式输入防止换了新声音仍复用旧测试结果。
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    inputs.file(decisionAssetSource.resolve("dictation_terms.tsv"))
     inputs.files(decisionAssetSource.resolve("nn_number_pair4_10.onnx"),
         decisionAssetSource.resolve("nn_number_pair4_10_meta.json"))
     inputs.files(rootProject.fileTree("_test/m6/number_acoustic_v3/out/pair4_10") {
@@ -282,6 +287,20 @@ fun registerSpeechPackageCheck(taskName: String, variant: String) = tasks.regist
 
 val verifySpeechPackage = registerSpeechPackageCheck("verifySpeechPackage", "debug")
 val verifySpeechReleasePackage = registerSpeechPackageCheck("verifySpeechReleasePackage", "release")
+
+// 日常打包也必须过兼容性检查，不能只检查语音模型完整性。
+val testApkAlignmentChecker = tasks.register<Exec>("testApkAlignmentChecker") {
+    commandLine("python", rootProject.file("scripts/check_apk_alignment.py"), "--self-test")
+}
+for (variant in listOf("debug", "release")) {
+    val name = variant.replaceFirstChar(Char::uppercaseChar)
+    val alignmentCheck = tasks.register<Exec>("verify${name}ApkAlignment") {
+        dependsOn("package$name", testApkAlignmentChecker)
+        commandLine("python", rootProject.file("scripts/check_apk_alignment.py"),
+            layout.buildDirectory.file("outputs/apk/$variant/app-$variant.apk").get().asFile)
+    }
+    tasks.matching { it.name == "assemble$name" }.configureEach { dependsOn(alignmentCheck) }
+}
 
 // 兼容已有构建命令；当前实际执行普通识别/瘦身包校验。
 tasks.register("verifyAudioDecisionPackage") { dependsOn(verifySpeechPackage) }

@@ -99,13 +99,24 @@ class NumberOverrideSafetyTest {
             val current=JSONArray(output.readText(Charsets.UTF_8));val changes=JSONArray()
             var total=0;var beforeCorrect=0;var afterCorrect=0;var prevented=0;var lost=0;var newWrong=0
             var offCorrect=0;var rescuesVsOff=0;var harmVsOff=0;var controlChanges=0;var newControlActions=0
+            var retiredTapChanges=0
+            // 2026-11-05 用户停用点一下：逐条核对过的旧录音误点改为不执行；不改冻结账本。
+            val retiredTapCases = setOf("pair-final2-0018-reverb", "pair-final2-0019-low",
+                "pair-final2-0023-onset90", "pair-final2-0076-reverb", "pair-final2-0086-clean",
+                "pair-final2-0086-noise7", "pair-final2-0086-reverb", "pair-final2-0086-low",
+                "pair-final2-0086-middle45", "pair-final2-0087-clean", "pair-final2-0087-middle45",
+                "pair-final2-0089-noise7", "pair-final2-0091-reverb")
             assertEquals(baseline.length(),current.length())
             for (i in 0 until current.length()) {
                 val row=current.getJSONObject(i);val old=baselineById.getValue(row.getString("case_id"))
                 val result=row.getJSONObject("results")
                 val off=result.getJSONObject("off").getString("final")
                 val before=old.getString("current_on");val after=result.getJSONObject("suffix").getString("final")
-                assertEquals("OFF changed",old.getString("off"),off)
+                if (row.getString("case_id") in retiredTapCases) {
+                    assertEquals("reviewed old alias action", "tap", old.getString("off"))
+                    assertEquals("retired alias must not redirect to another action", "no_action", off)
+                    retiredTapChanges++
+                } else assertEquals("OFF changed: ${row.getString("case_id")}",old.getString("off"),off)
                 assertEquals(off,result.getJSONObject("suffix_off").getString("final"))
                 val truth=old.optString("truth").takeIf { it.startsWith("TapNumber:") }
                 if (truth != null) {
@@ -139,7 +150,8 @@ class NumberOverrideSafetyTest {
                 .put("prevented_existing_errors",prevented).put("lost_existing_rescues",lost)
                 .put("changed_correct_to_wrong",newWrong).put("net_correct_change",afterCorrect-beforeCorrect)
                 .put("off_correct",offCorrect).put("rescues_vs_off",rescuesVsOff).put("harm_vs_off",harmVsOff)
-                .put("control_changes",controlChanges).put("new_control_actions",newControlActions).put("off_changes",0)
+                .put("control_changes",controlChanges).put("new_control_actions",newControlActions)
+                .put("off_changes",retiredTapChanges).put("off_change_reason","user_removed_tap_alias")
                 .put("evidence","already_analysed_synthetic_development_not_independent_or_human_accuracy")
                 .put("changes",changes)
             summaries.put(summary)

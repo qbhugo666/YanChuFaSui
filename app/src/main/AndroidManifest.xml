@@ -22,7 +22,17 @@
     <!-- 包可见性（Android 11+）：自愈兜底需检测系统「随选朗读」是否安装
          （微信无障碍白名单依赖其在场，见 AccessibilityHelper.SELECT_TO_SPEAK） -->
     <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
         <package android:name="com.google.android.marvin.talkback" />
+        <!-- 朋友圈评论的菜单定位仅匹配已实测的微信版本。 -->
+        <package android:name="com.tencent.mm" />
     </queries>
 
     <application
@@ -41,6 +51,7 @@
         </activity>
 
         <activity android:name=".SettingsActivity" android:exported="false" />
+        <activity android:name=".ShortcutActivity" android:exported="false" />
         <activity android:name=".UsageActivity" android:exported="false" />
         <activity android:name=".AboutActivity" android:exported="false" />
         <activity android:name=".BindingActivity" android:exported="false" />

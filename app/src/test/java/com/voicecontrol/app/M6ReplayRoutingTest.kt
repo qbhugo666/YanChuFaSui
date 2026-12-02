@@ -118,6 +118,8 @@ class M6ReplayRoutingTest {
         is CommandRouting.Decision.TapText -> "tap_text(param)"
         is CommandRouting.Decision.Repeat -> "repeat(param)"
         is CommandRouting.Decision.Replace -> "replace(param)"
+        is CommandRouting.Decision.MoveCursor -> "move_cursor(param)"
+        CommandRouting.Decision.IgnoreCursorMove -> "no_match"
         is CommandRouting.Decision.GridZoom -> "grid_zoom(param)"
         is CommandRouting.Decision.Ambiguous -> "ambiguous"
         is CommandRouting.Decision.NoMatch -> "no_match"

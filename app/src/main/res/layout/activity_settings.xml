@@ -247,6 +247,65 @@
                     android:layout_height="0.5dp"
                     android:layout_marginStart="18dp"
                     android:background="@color/divider" />
+                <TextView
+                    android:id="@+id/row_shortcuts"
+                    android:layout_width="match_parent"
+                    android:layout_height="50dp"
+                    android:background="@drawable/row_press"
+                    android:paddingStart="18dp"
+                    android:paddingEnd="18dp"
+                    android:gravity="center_vertical"
+                    android:drawableEnd="@drawable/ic_chevron"
+                    android:focusable="true"
+                    android:text="快捷操作"
+                    android:textColor="@color/text_primary"
+                    android:textSize="16sp" />
+
+            </com.voicecontrol.app.NeuCardView>
+
+            <com.voicecontrol.app.NeuCardView
+                android:id="@+id/card_session_time"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:minHeight="58dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:paddingTop="12dp"
+                android:paddingBottom="12dp"
+                android:clickable="true"
+                android:focusable="true"
+                app:neuCornerRadius="22dp"
+                app:neuBlur="8dp"
+                app:neuOffset="4dp"
+                app:neuLightColor="@color/neu_hi"
+                app:neuDarkColor="@color/neu_lo"
+                app:neuSurfaceColor="@color/neu_bg">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="会话时长"
+                    android:textColor="@color/text_primary"
+                    android:textSize="16sp" />
+
+                <TextView
+                    android:id="@+id/tv_session_time"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="14sp" />
+
+                <ImageView
+                    android:layout_width="8dp"
+                    android:layout_height="14dp"
+                    android:layout_marginStart="8dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_chevron" />
             </com.voicecontrol.app.NeuCardView>
 
             <!-- 外观 -->

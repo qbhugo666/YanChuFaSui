@@ -71,6 +71,8 @@ internal object SpeechAudit {
                 is CommandRouting.Decision.TapText -> Route("tap_text")
                 is CommandRouting.Decision.Repeat -> Route("repeat", plan.times)
                 is CommandRouting.Decision.Replace -> Route("replace_text")
+                is CommandRouting.Decision.MoveCursor -> Route("move_cursor", plan.characters)
+                CommandRouting.Decision.IgnoreCursorMove -> Route("no_action")
                 is CommandRouting.Decision.Ambiguous -> Route("ambiguous")
                 is CommandRouting.Decision.NoMatch -> Route("no_action")
             }

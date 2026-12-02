@@ -17,7 +17,7 @@
         { "id": "go_back",     "command": "返回",         "aliases": ["后退"], "action": "go_back" },
         { "id": "go_home",     "command": "前往主屏幕",   "aliases": ["回主屏幕", "回桌面", "回首页", "桌面"], "action": "go_home" },
         { "id": "open_recents","command": "打开 App 切换器", "aliases": ["最近任务", "后台任务", "后台"], "action": "open_recents" },
-        { "id": "tap",         "command": "轻点",         "aliases": ["点一下", "单击"], "action": "tap" },
+        { "id": "tap",         "command": "轻点",         "aliases": ["单击"], "action": "tap" },
         { "id": "double_tap",  "command": "双击",         "aliases": ["轻点两下", "点两下"], "action": "double_tap" },
         { "id": "long_press",  "command": "长按",         "aliases": ["按住", "按住不动"], "action": "long_press" }
       ]

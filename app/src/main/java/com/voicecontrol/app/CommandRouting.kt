@@ -55,7 +55,10 @@ object CommandRouting {
         data class TapText(val target: String) : Decision()
         /** recovered=true 表示来自残句恢复（extractLooseRepeat），false=显式重复入口 */
         data class Repeat(val times: Int, val recovered: Boolean = false) : Decision()
-        data class Replace(val find: String, val replacement: String) : Decision()
+        sealed class TextEdit : Decision()
+        data class Replace(val find: String, val replacement: String) : TextEdit()
+        data class MoveCursor(val characters: Int) : TextEdit()
+        data object IgnoreCursorMove : TextEdit()
 
         /**
          * 明确歧义：不许再被文字点击/模糊兜底重新猜。
@@ -78,8 +81,40 @@ object CommandRouting {
     /** 「重复」听岔三字形（农夫/农富/农复）并列——历史样本实锤，勿删 */
     private val REPEAT_REGEX = Regex("""(?:重复|再来|农夫|农富|农复)\s*([0-9零一二两三四五六七八九十百]+)?\s*(?:次|遍)?""")
 
-    /** 替换命令匹配（v0.41.0）：把X替换成Y / 把X换成Y / 把X改成Y（X、Y 各 1~10 字，非贪婪） */
-    val REPLACE_REGEX = Regex("""^把(.{1,10}?)(?:替换成|换成|改成)(.{1,10})$""")
+    /** 旧替换每边最多 10 字，另外为组词指字保留「的＋单字」的位置。 */
+    private val replaceRegex = Regex("""^把(.{1,12}?)(?:替换成|换成|改成)(.{1,12})$""")
+    // 先吃下整句，再判断数量，避免超限命令转成听写正文或其他动作。
+    private val cursorMoveRegex = Regex(
+        """^(?:把|将)?(光标)?(?:向|往)?([上下左右前后])移(?:动)?(光标)?([0-9０-９零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟萬億廿卅卌点负負+＋－.-]+)?(?:个(?:字符|字)?|格|步|次|字符|字)?(光标)?$"""
+    )
+    private val chineseCursorCount = Regex("""[一二两三四五六七八九]|[一二两三四五六七八九]?十[一二三四五六七八九]?""")
+    internal const val MAX_CURSOR_STEPS = 50
+
+    internal fun planTextEdit(text: String): Decision.TextEdit? {
+        val trimmed = text.trim()
+        if (!trimmed.startsWith('把') && "光标" !in trimmed) return null
+        val command = trimmed.filterNot(Char::isWhitespace)
+            .trimEnd('，', '。', '！', '？', ',', '.', '!', '?')
+        replaceRegex.matchEntire(command)?.let { match ->
+            val (_, find, replacement) = match.groupValues
+            if (TextReplacement.isValidField(find) && TextReplacement.isValidField(replacement))
+                return Decision.Replace(find, replacement)
+        }
+        if (command in TEXT_EDIT_WORDS) return null
+        val groups = cursorMoveRegex.matchEntire(command)?.groupValues ?: return null
+        if (listOf(groups[1], groups[3], groups[5]).count { it.isNotEmpty() } != 1) return null
+        val direction = groups[2].single()
+        val count = groups[4]
+        val steps = when {
+            count.isEmpty() -> 1
+            count.all { it in '0'..'9' || it in '０'..'９' } ->
+                count.map { it.digitToInt() }.joinToString("").toIntOrNull()
+            chineseCursorCount.matches(count) -> DigitParser.parseChineseNumber(count)
+            else -> null
+        }
+        if (steps == null || steps !in 1..MAX_CURSOR_STEPS) return Decision.IgnoreCursorMove
+        return Decision.MoveCursor(if (direction in "上左前") -steps else steps)
+    }
 
     fun extractRepeatCount(text: String): Int? {
         val m = lastMatch(REPEAT_REGEX, DigitParser.normalizeDigitHomophones(text)) ?: return null
@@ -274,6 +309,8 @@ object CommandRouting {
         return t.ifEmpty { null }
     }
 
+    fun isExplicitTextTap(text: String): Boolean = TEXT_TAP_REGEX.matches(text.trim())
+
     fun extractTextToTap(text: String): String? {
         val trimmed = text.trim()
         val m = TEXT_TAP_REGEX.find(trimmed)
@@ -320,11 +357,13 @@ object CommandRouting {
         data object ContinueDictation : DictationContentDecision()
         /** 内容句恰好是文字编辑命令 → 按编辑执行不落笔（v0.56.25 连环坑） */
         data class EditInDictation(val word: String) : DictationContentDecision()
+        data class ApplyTextEdit(val edit: Decision.TextEdit) : DictationContentDecision()
         /** 常规内容 → 原文写入输入框（个人词典纠错在执行层做） */
         data class InsertText(val text: String) : DictationContentDecision()
     }
 
     fun planDictationContent(text: String): DictationContentDecision {
+        planTextEdit(text)?.let { return DictationContentDecision.ApplyTextEdit(it) }
         if (text.contains("取消")) return DictationContentDecision.CancelDictation
         val trimmed = text.trim().trim('，', '。', '！', '？', '…', ',', '.', '!', '?').trim()
         if (trimmed == "输入") return DictationContentDecision.ContinueDictation
@@ -460,9 +499,7 @@ object CommandRouting {
         // 次序严格镜像 handleRecognized：替换（^把…锚定）→ 重复 → 网格 → 编号 → 长按 → 严格 → 文字点击
         // 2026-09-29 全指令收敛轮起，handleRecognized 主链直接调用本函数做统一判断，
         // 此处即生产唯一判定入口（此前是镜像注释维系，现已是同一次调用）。
-        REPLACE_REGEX.find(text)?.let { m ->
-            return Decision.Replace(m.groupValues[1].replace(" ", ""), m.groupValues[2].replace(" ", ""))
-        }
+        planTextEdit(text)?.let { return it }
 
         val explicitRepeat = extractRepeatCount(text)
         val repeatTimes = explicitRepeat

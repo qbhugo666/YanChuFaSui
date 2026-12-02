@@ -26,6 +26,19 @@ class SettingsActivity : ThemedActivity() {
 
         findViewById<android.view.View>(R.id.btn_back).setOnClickListener { finish() }
 
+        val sessionPrefs = getSharedPreferences("app", MODE_PRIVATE)
+        findViewById<android.view.View>(R.id.row_shortcuts).setOnClickListener {
+            startActivity(Intent(this, ShortcutActivity::class.java))
+        }
+        val sessionValue = findViewById<TextView>(R.id.tv_session_time)
+        sessionValue.text = SessionTimeDialog.summary(SessionTimeDialog.load(sessionPrefs))
+        findViewById<android.view.View>(R.id.card_session_time).setOnClickListener {
+            SessionTimeDialog.show(this, sessionPrefs) { points ->
+                sessionValue.text = SessionTimeDialog.summary(points)
+                Toast.makeText(this, "已保存，下次会话生效", Toast.LENGTH_SHORT).show()
+            }
+        }
+
         // 深色模式：跟随系统（默认）/ 浅色 / 深色，选中立即整页生效
         val darkValue = findViewById<TextView>(R.id.tv_dark_value)
         val modes = arrayOf("跟随系统", "浅色", "深色")

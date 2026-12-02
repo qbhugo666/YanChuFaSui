@@ -318,7 +318,7 @@ class CommandMatcherTest {
                     { "id": "swipe_right", "command": "向右轻扫",  "aliases": ["向右滑动", "右滑", "往右滑"], "action": "swipe_right" },
                     { "id": "go_back",     "command": "返回",      "aliases": ["后退"],                    "action": "go_back" },
                     { "id": "go_home",     "command": "前往主屏幕","aliases": ["回主屏幕", "回桌面", "回首页"], "action": "go_home" },
-                    { "id": "tap",         "command": "轻点",      "aliases": ["点一下", "单击"],         "action": "tap" },
+                    { "id": "tap",         "command": "轻点",      "aliases": ["单击"],         "action": "tap" },
                     { "id": "open_recents","command": "打开 App 切换器", "aliases": ["最近任务", "后台"],   "action": "open_recents" }
                   ]
                 }

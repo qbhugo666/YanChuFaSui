@@ -25,4 +25,10 @@
     <color name="neu_rim_hi">#39404C</color>
     <color name="accent_brand">#4D8BFF</color>
     <color name="accent_brand_pressed">#2E6BE8</color>
+    <color name="session_tint_surface">#25334B</color>
+    <color name="session_tint_text">#A6C7FF</color>
+    <color name="session_notice_surface">#392E24</color>
+    <color name="session_notice_text">#F2CC9F</color>
+    <color name="shortcut_discard_surface">#3D2D32</color>
+    <color name="shortcut_discard_text">#F1B7BD</color>
 </resources>

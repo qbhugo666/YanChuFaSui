@@ -74,6 +74,7 @@ class CommandMatcher private constructor(
      *  用途：在册命令优先级判定——听写触发容错不得劫持正式命令（用户点破「删除被听写抢走太蠢」）。
      *  例：「删除」exact 命中 text_delete → 永远按删除命令走；「输入」不是词表词 → 不拦听写 */
     fun matchExact(text: String): Match? {
+        if (isRetiredTapAlias(text)) return null
         val t = collapseDoubled(text.trim())
         if (t.isEmpty()) return null
         for (e in entries) {
@@ -91,6 +92,7 @@ class CommandMatcher private constructor(
     }
 
     fun matchStrictDetailed(text: String): StrictOutcome {
+        if (isRetiredTapAlias(text)) return StrictOutcome(null, false)
         val t = collapseDoubled(text.trim())
         if (t.isEmpty()) return StrictOutcome(null, false)
         val tp = pinyinOf(t)
@@ -145,6 +147,7 @@ class CommandMatcher private constructor(
     /** 模糊匹配明细（2026-09-29）：同分、不同动作、双方都非自定义绑定 → Ambiguous
      *  （自定义豁免：同分自定义优先是 v0.39.0 既有显式规则）；同分同动作=别名等价，取先出现者 */
     fun matchFuzzyDetailed(text: String): StrictOutcome {
+        if (isRetiredTapAlias(text)) return StrictOutcome(null, false)
         val t = collapseDoubled(text.trim())
         if (t.isEmpty()) return StrictOutcome(null, false)
         val tp = pinyinOf(t)
@@ -182,6 +185,16 @@ class CommandMatcher private constructor(
                     }
                     // 同分同动作 = 同一动作的别名等价，保持先出现者（合并语义）
                 }
+            }
+        }
+        // 退役词保留为“拒绝执行”的比较对象：不能删掉竞争候选后，反而执行原来歧义的其他动作。
+        // 同分且仍为轻点，保留轻点自身原有容错；原来更接近退役词的结果则不执行。
+        if (best != null && best.matchedWord !in customWords) {
+            val retiredDistance = pinyinFuzzyDist(tp, pinyinOf("点一下"))
+            val retiredScore = 70 - retiredDistance * 10
+            if (retiredDistance >= 0 && (retiredScore > bestScore ||
+                    (retiredScore == bestScore && best.action != "tap"))) {
+                return StrictOutcome(null, false)
             }
         }
         return if (ambiguousBest) StrictOutcome(null, true, tied.toList()) else StrictOutcome(best, false)
@@ -234,6 +247,10 @@ class CommandMatcher private constructor(
     }
 
     companion object {
+        /** 2026-11-05 用户删除“点一下”：不能经模糊兜底变成轻点或双击；听写内容不走此规则。 */
+        internal fun isRetiredTapAlias(text: String): Boolean =
+            collapseDoubled(text.filterNot { it.isWhitespace() }.trim('。', '，', '！', '？', '.', ',', '!', '?')) == "点一下"
+
         // 拼音模糊匹配：音节级编辑距离，最多容忍相差几个音节
         private const val PINYIN_FUZZY_MAX_DIST = 3
 
