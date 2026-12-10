@@ -1435,6 +1435,7 @@ class VoiceService : Service() {
                     v.pop()
                     val seg = segment.samples
                     if (seg.isEmpty()) continue
+                    val recognitionMode = speechAuditMode()
                     val stream = rec.createStream()
                     val t0 = System.nanoTime()
                     val text = try {
@@ -1464,7 +1465,7 @@ class VoiceService : Service() {
                         // volGate=false 时 shadow 专用结果**不得携带 inc/dec**（旧音量采纳资格
                         // 与 shadow 结果显式隔离——本句无旧二审资格，二分类输出只作观察）
                         val enhancedAtRecognition = AudioDecision.isEnabled(applicationContext)
-                        val recognitionMode = speechAuditMode()
+
                         val reviewPlan = AudioReviewRequest.plan(clean,
                             enhancedAtRecognition, m6ShadowEnabled,
                             dictationMode, captureArmed, longPressMode)
@@ -1551,7 +1552,7 @@ class VoiceService : Service() {
                 speechAssetFingerprint, SystemClock.elapsedRealtime())
         }.getOrNull()
         UsageLog.batchUpdates {
-            try { handleRecognized(text, utteranceId, rawText) } finally {
+            try { handleRecognized(text, utteranceId, rawText, auditCapture?.modeAtRecognition) } finally {
                 if (decision != null) {
                     val disposition = currentDecisionDisposition ?: "本句未采纳声音改判或救回"
                     val label = currentDecisionLabel ?: "未参与"
@@ -1581,8 +1582,17 @@ class VoiceService : Service() {
         // 2026-10-03：单句反馈留在胶囊/记录，不再推进主页完成态或安排1.2秒回切。
     }
 
-    private fun handleRecognized(text: String, utteranceId: String, rawText: String) {
+    private fun handleRecognized(text: String, utteranceId: String, rawText: String, heardMode: String?) {
         Log.i(TAG, "识别结果[$utteranceId]: $text")
+        // Give the recorder its controls before dictation, long press and ordinary command routing.
+        val recorder = VoiceControlService.shortcuts
+        if (recorder != null && (text != "退出精准手势" || recorder.inPrecision) &&
+            RecorderControl.consume(text, recorder.demonstrating) { control ->
+                UsageLog.appendHeard(text, utteranceId)
+                val message = recorder.control(control)
+                VoiceControlService.updateBar(message)
+                SessionState.lastMatch = message
+            }) return
         val dictation = if (dictationMode && !longPressMode) CommandRouting.planDictationContent(text) else null
         val textEdit = when {
             longPressMode -> null
@@ -1690,7 +1700,7 @@ class VoiceService : Service() {
             Log.i(TAG, "忽略语气词: [$text]")
             return
         }
-        if (dictation == null && handleShortcut(text)) return
+        if (dictation == null && handleShortcut(text, ShortcutWords.ordinary(heardMode, speechAuditMode()))) return
 
         // 整句「点击屏幕」= 轻点屏幕中心（v0.57.2 用户拍板）。**不入词表别名**：
         // contains 双向规则会让 VAD 断句截出的「点击」二字（「点击屏幕」的前缀子串）误触轻点，
@@ -2559,7 +2569,8 @@ class VoiceService : Service() {
         handler.post(runnable)
     }
 
-    private fun handleShortcut(text: String): Boolean {
+    private fun handleShortcut(text: String, ordinary: Boolean): Boolean {
+        if (!ordinary) return false
         val shortcuts = VoiceControlService.shortcuts ?: return false
         if (shortcuts.playing) {
             shortcuts.stop()
@@ -2570,20 +2581,10 @@ class VoiceService : Service() {
             }
         }
         val message = when {
-            shortcuts.preparing && text == "开始录制" -> shortcuts.startCapture()
-            shortcuts.recording && text in setOf("定点手势", "取消取点", "改用语音", "改用触屏") -> {
-                val capture = text == "定点手势" || text == "改用触屏"
-                shortcuts.setTouchMode(capture)
-                if (capture) "请点一下或拖动一次" else "可以继续示范"
-            }
-            (shortcuts.preparing || shortcuts.recording) && text in setOf("完成示范", "完成录制") -> {
-                shortcuts.finishDemo(true)
-                "请检查录好的步骤"
-            }
             shortcuts.recording && text in setOf("拖动起点", "拖动终点") ->
                 shortcuts.markDrag(text == "拖动终点")
-            !shortcuts.recording && text.startsWith("执行") -> {
-                val shortcut = ShortcutStore(this).get(text.removePrefix("执行")) ?: return false
+            !shortcuts.demonstrating -> {
+                val shortcut = ShortcutWords.resolve(text, ordinary) { ShortcutStore(this).get(it) } ?: return false
                 val generation = sessionGeneration
                 noteUserActionDispatched()
                 lastAction = null

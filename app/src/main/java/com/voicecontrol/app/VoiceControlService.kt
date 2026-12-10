@@ -127,7 +127,7 @@ open class VoiceControlService : AccessibilityService() {
             val svc = instance ?: return false
             tapHitGridCenter = false   // 每次执行前清信号（v0.57.21，tap 网格路径同步置位）
             return svc.performAction(action).also { ok ->
-                if (ok && svc.shortcutController.recording) svc.shortcutController.systemDispatched(action)
+                if (ok && svc.shortcutController.acceptsVoiceSteps) svc.shortcutController.systemDispatched(action)
             }
         }
 
@@ -365,10 +365,25 @@ open class VoiceControlService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val shortcutController by lazy { ShortcutController(this) }
 
+    private var originalDemoEvents: Int? = null
+    private var originalNotificationTimeout = 0L
     internal fun listenForDemoClicks(on: Boolean) {
         val info = serviceInfo
-        val click = AccessibilityEvent.TYPE_VIEW_CLICKED
-        info.eventTypes = if (on) info.eventTypes or click else info.eventTypes and click.inv()
+        val demoEvents = AccessibilityEvent.TYPE_VIEW_CLICKED or AccessibilityEvent.TYPE_VIEW_LONG_CLICKED or
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED or AccessibilityEvent.TYPE_VIEW_FOCUSED
+        if (on) {
+            if (originalDemoEvents != null) return
+            originalDemoEvents = info.eventTypes and demoEvents
+            originalNotificationTimeout = info.notificationTimeout
+            info.eventTypes = info.eventTypes or demoEvents
+            // A positive timeout can replace two consecutive clicks/edits with only the last event.
+            info.notificationTimeout = 0
+        } else {
+            val original = originalDemoEvents ?: return
+            info.eventTypes = (info.eventTypes and demoEvents.inv()) or original
+            info.notificationTimeout = originalNotificationTimeout
+            originalDemoEvents = null
+        }
         serviceInfo = info
     }
 
@@ -498,16 +513,19 @@ open class VoiceControlService : AccessibilityService() {
     )
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (shortcutController.recording && event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
-            shortcutController.panelChanged(event)
-        if (event?.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
-            shortcutController.clicked(event)
-            return
+        when (event?.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, AccessibilityEvent.TYPE_WINDOWS_CHANGED -> shortcutController.windowEvent(event)
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> shortcutController.panelContentChanged(event)
+            AccessibilityEvent.TYPE_VIEW_CLICKED, AccessibilityEvent.TYPE_VIEW_LONG_CLICKED,
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED, AccessibilityEvent.TYPE_VIEW_FOCUSED -> {
+                shortcutController.nativeEvent(event)
+                return
+            }
         }
         // 记录滚动事件时间戳（滚动校验的真相来源），必须在 labelsVisible 早退之前
         if (event?.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
             lastScrollEventAt = SystemClock.elapsedRealtime()
-            if (shortcutController.recording) shortcutController.scrolled(event)
+            shortcutController.nativeEvent(event)
         }
         // 跨软件切换检测（v0.57.15）：前台包名变化时追加两次延迟重采——大型 App（抖音）启动时
         // 首个窗口事件在首页加载完成前到达、且内容就位后不发内容变化通知，编号会停留在启动
@@ -1672,10 +1690,7 @@ open class VoiceControlService : AccessibilityService() {
 
     /** 只在手势派发后安排一次补读；绝不重放手势，既有快速刷新不变。 */
     private fun dispatchScreenGesture(gesture: GestureDescription): Boolean {
-        if (shortcutController.recording) shortcutController.setTouchMode(false)
-        return actionLabelRefresh.onDispatched(
-            runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
-        )
+        return actionLabelRefresh.onDispatched(shortcutController.dispatchSpoken(gesture))
     }
 
     /** 在指定屏幕坐标模拟一次真实点击（对桌面小组件等 performAction 无效的元素同样生效） */
@@ -1889,7 +1904,7 @@ open class VoiceControlService : AccessibilityService() {
     private data class LabelTarget(val rect: Rect, val popup: NumberPopupWindows.Window?)
     private data class LabelCandidate(val node: AccessibilityNodeInfo, val target: LabelTarget)
 
-    private fun readInteractiveWindows(): List<AccessibilityWindowInfo> =
+    internal fun readInteractiveWindows(): List<AccessibilityWindowInfo> =
         runCatching { windows }.getOrDefault(emptyList())
 
     private fun labelRoot(interactiveWindows: List<AccessibilityWindowInfo>): AccessibilityNodeInfo? =
@@ -2118,7 +2133,7 @@ open class VoiceControlService : AccessibilityService() {
             Log.w(TAG, "点击编号 $number 失败：越界/无窗口")
             return false
         }
-        val recorded = if (shortcutController.recording) shortcutController.describePoint(c.first.toInt(), c.second.toInt()) else null
+        val recorded = if (shortcutController.acceptsVoiceSteps) shortcutController.describePoint(c.first.toInt(), c.second.toInt()) else null
         val ok = tapWithVerify(c.first, c.second, "编号 $number")
         if (ok && recorded != null) shortcutController.numberTapped(recorded, c.first.toInt(), c.second.toInt())
         Log.i(TAG, "点击编号 $number @(${c.first.toInt()},${c.second.toInt()}) -> $ok")
@@ -2343,13 +2358,16 @@ open class VoiceControlService : AccessibilityService() {
         val c = located.point
         lastTextTapPoint = c.takeIf { located.popup == null } // 菜单关闭后这个点可能是另一项操作
         if (android.os.Looper.myLooper() == mainLooper) {
+            val step = if (shortcutController.acceptsVoiceSteps) shortcutController.describePoint(c.first.toInt(),c.second.toInt()) else null
             val ok = tapWithVerify(c.first, c.second, "文字「$target」")
-            if (ok && shortcutController.recording) shortcutController.spokenClick(target, c)
+            if (ok && step != null) shortcutController.numberTapped(step,c.first.toInt(),c.second.toInt())
             Log.i(TAG, "文字点击「$target」@(${c.first.toInt()},${c.second.toInt()}) -> $ok")
             return if (ok) SilentCommandRecovery.TextTapStatus.DISPATCHED else SilentCommandRecovery.TextTapStatus.FAILED
         }
         mainHandler.post {
+            val step = if (shortcutController.acceptsVoiceSteps) shortcutController.describePoint(c.first.toInt(),c.second.toInt()) else null
             val ok = tapWithVerify(c.first, c.second, "文字「$target」")
+            if (ok && step != null) shortcutController.numberTapped(step,c.first.toInt(),c.second.toInt())
             Log.i(TAG, "文字点击「$target」@(${c.first.toInt()},${c.second.toInt()}) -> $ok")
         }
         return SilentCommandRecovery.TextTapStatus.DISPATCHED // 已排队；不得再走声音救回

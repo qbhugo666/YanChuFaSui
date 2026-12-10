@@ -9,57 +9,87 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.LauncherApps
-import android.graphics.Color
 import android.graphics.Path
-import android.graphics.PixelFormat
-import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
-import android.view.Gravity
-import android.view.MotionEvent
-import android.view.View
-import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
-import android.widget.Button
-import android.widget.LinearLayout
+import kotlin.math.roundToInt
 
 internal class ShortcutController(private val service: VoiceControlService) {
     private val store = ShortcutStore(service)
     private val handler = Handler(Looper.getMainLooper())
-    private val windows = service.getSystemService(WindowManager::class.java)
-    private var finishButton: Button? = null
-    private var toolbar: LinearLayout? = null
-    private var captureView: View? = null
+    private val targets = ShortcutTargets(service)
+    private val gestures = ShortcutGesturePlayer(service,handler)
+    private var phase = RecorderPhase.IDLE
+    private var capsule: ShortcutRecorderCapsule? = null
+    private var demo: VoiceShortcut? = null
+    private var generation = 0
+    private var runner: Runnable? = null
+    private var watchingScreen = false
+    private var startPoint: Pair<Int,Int>? = null
+    private var startTarget: StepTarget? = null
+    private var startWindow: Int? = null
+    private var dragPending = false
+    private val panelWindows = SystemPanelWindows(service)
+    private val panels = PanelTransitions()
+    private val panelChecks = PanelChecks(handler, ::observePanel)
+    private var spokenTap: DemonstratedTap? = null
+    private var receiptOwner = ""
+    private data class VoiceSwipe(val step: ShortcutStep.Swipe, val started: Long, var target: StepTarget? = null)
+    private var voiceSwipe: VoiceSwipe? = null
+    private var relayEcho: GestureEcho? = null
+    private var nativeSince = 0L
+    private var lastStepAt = -1L
+    private val navigation = ShortcutNavigation()
+    private var homePackage: String? = null
+    private fun resolveHomePackage(): String? =
+        service.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+            android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+    private val launchEntries = android.util.LruCache<String, ShortcutStep.OpenApp>(24)
+    private var recordingFloor = 0
+    private val returns = InferredReturn()
+    private var spokenBackAt = -1L
+    private var windowRetry: Runnable? = null
+    private val commitReturn = Runnable { flushReturn() }
+    private var continuousPrecision = false
+    private var spokenRelay = false
+    private var spokenRelayStep: ShortcutStep? = null
+    private var pendingPage: StepPage? = null
+    private var pendingAction: ShortcutStep? = null
+    private var relayPage: StepPage? = null
+    private var afterRelay: RecorderControl? = null
+    private var relayWindowStart = 0L
+    private val confirmPage = Runnable { applyCheckpoint() }
+    private val events = ShortcutEventRecorder(handler, targets, ::refreshCapsule, ::nativeBack) { action -> if (recording) appendCaptured(action) }
+    private val proxy = SingleGestureProxy(service,handler,targets,gestures,{ next ->
+        if (next == RecorderPhase.RELAYING) relayWindowStart = SystemClock.uptimeMillis()
+        changePhase(next)
+    }, { demo != null && unlocked() }, { x, y -> capsule?.covers(x, y) == true },
+        { checkNotNull(capsule).front() }, ::proxyEnded)
+    val playing get() = runner != null
+    val preparing get() = phase == RecorderPhase.READY
+    val recording get() = phase == RecorderPhase.NATIVE
+    val demonstrating get() = demo != null
+    val inPrecision get() = continuousPrecision
+    val acceptsVoiceSteps get() = recording || phase == RecorderPhase.ARMED || spokenRelay
+
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) { stop() }
     }
-    private var watchingScreen = false
-    private var demo: VoiceShortcut? = null
-    private var startPoint: Pair<Int, Int>? = null
-    private var startAnchor: String? = null
-    private var startWindow: Int? = null
-    private var spokenTap: DemonstratedTap? = null
-    private var dragPending = false
-    private var runner: Runnable? = null
-    private var generation = 0
-    val playing get() = runner != null
-    private var touchMode = false
-    private val cancelPointCapture = Runnable { setTouchMode(false) }
-    private val homeSwipe = DemoHomeSwipe()
-    private var homeOwner: String? = null
-    private var toolbarParams: WindowManager.LayoutParams? = null
-    private var toggle: Button? = null
-    private var armed = false
-    val preparing get() = demo != null && !armed
-    val recording get() = demo != null && armed
-    private var panel: ShortcutStep.SystemAction? = null
-    private var lastPanelAction = 0L
-    private var edgeInFlight = false
-    private fun foreground() = service.rootInActiveWindow?.packageName?.toString()
-    private fun currentOwner() = foreground()?.takeIf { it.isNotBlank() }
     private val endDemo = Runnable { finishDemo(false) }
+    private fun foreground() = service.rootInActiveWindow?.let { try { it.packageName?.toString() } finally { it.recycle() } }
+    private fun currentOwner() = foreground()?.takeIf { it.isNotBlank() }
+    private fun changePhase(s: RecorderPhase) {
+        phase = s
+        if (s == RecorderPhase.NATIVE) nativeSince = SystemClock.uptimeMillis()
+        refreshCapsule()
+    }
+    private fun refreshCapsule() {
+        val count = (demo?.steps?.size ?: 0) + if (recording && events.pending) 1 else 0
+        capsule?.update(phase, count.coerceAtMost(VoiceShortcut.LIMIT))
+    }
 
     private fun unlocked() = service.getSystemService(PowerManager::class.java).isInteractive &&
         !service.getSystemService(KeyguardManager::class.java).isKeyguardLocked
@@ -76,378 +106,554 @@ internal class ShortcutController(private val service: VoiceControlService) {
         true
     }.getOrDefault(false)
 
-    private fun toolButton(primary: Boolean = false) = Button(service).apply {
-        val density = resources.displayMetrics.density
-        minWidth = 0
-        minimumWidth = 0
-        minHeight = (48 * density).toInt()
-        minimumHeight = minHeight
-        textSize = 15f
-        isAllCaps = false
-        setTextColor(if (primary) Color.WHITE else service.getColor(R.color.text_primary))
-        setPadding((12 * density).toInt(), 0, (12 * density).toInt(), 0)
-        background = android.graphics.drawable.GradientDrawable().apply {
-            cornerRadius = 16 * density
-            setColor(service.getColor(if (primary) R.color.accent_brand else R.color.neu_bg))
-        }
-    }
-
     fun beginDemo(s: VoiceShortcut): Boolean {
         stop()
         if (!unlocked()) return false
-        val button = toolButton(primary = true).apply {
-            text = "开始录制"
-            setOnClickListener { if (preparing) startCapture() else finishDemo(true) }
-        }
-        val params = WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = (service.resources.displayMetrics.density * 54).toInt()
-        }
-        if (!runCatching {
-                val bar = LinearLayout(service).apply {
-                    addView(button)
-                    addView(toolButton().apply { text = "取消示范"; setOnClickListener { finishDemo(true) } })
-                }
-                windows.addView(bar, params)
-                toolbar = bar
-                toolbarParams = params
-                finishButton = button
-                demo = s
-                service.registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
-                watchingScreen = true
-                launch(s)
-            }.getOrDefault(false)) {
-            finishDemo(false)
-            return false
-        }
-        handler.postDelayed(endDemo, 10 * 60_000L)
+        demo = s
+        val ui = ShortcutRecorderCapsule(service,{ control(it) },{ if (recording) VoiceControlService.execute(it) })
+        capsule = ui
+        val started = runCatching {
+            changePhase(RecorderPhase.READY)
+            ui.show()
+            service.registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+            watchingScreen = true
+            launch(s)
+        }.getOrDefault(false)
+        if (!started) { finishDemo(false); return false }
+        handler.postDelayed(endDemo,10*60_000L)
         return true
     }
 
     fun finishDemo(review: Boolean) {
-        val wasRecording = demo != null
-        armed = false
-        touchMode = false
-        handler.removeCallbacks(cancelPointCapture)
-        homeSwipe.reset()
-        homeOwner = null
-        toggle = null
-        toolbarParams = null
-        panel = null
-        lastPanelAction = 0L
-        edgeInFlight = false
+        if (!demonstrating) return
+        if (recording) { panelChecks.flush(); events.flush(); flushReturn() }
+        panelChecks.cancel()
+        applyCheckpoint()
+        clearNavigation()
+        continuousPrecision = false
+        spokenRelay = false
+        spokenRelayStep = null
+        generation++
+        phase = RecorderPhase.IDLE
         demo = null
-        startPoint = null
-        spokenTap = null
-        dragPending = false
+        proxy.close()
+        events.reset()
         handler.removeCallbacks(endDemo)
-        if (wasRecording) runCatching { service.listenForDemoClicks(false) }
-        clearDragCapture()
+        handler.removeCallbacks(confirmPage)
+        pendingPage = null
+        pendingAction = null
+        relayPage = null
+        afterRelay = null
+        startPoint = null
+        startTarget = null
+        spokenTap = null
+        relayEcho = null
+        voiceSwipe = null
+        lastStepAt = -1L
+        dragPending = false
+        panelWindows.clearHint()
+        runCatching { service.listenForDemoClicks(false) }
         if (watchingScreen) runCatching { service.unregisterReceiver(screenOff) }
         watchingScreen = false
-        toolbar?.let { runCatching { windows.removeView(it) } }
-        toolbar = null
-        finishButton = null
-        if (review && wasRecording && unlocked()) service.startActivity(Intent(service, ShortcutActivity::class.java)
+        capsule?.let { runCatching { it.close() } }
+        capsule = null
+        if (review && unlocked()) service.startActivity(Intent(service,ShortcutActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
     }
 
-    fun startCapture(): String {
-        if (!preparing || !unlocked()) return "请先开始示范"
-        val bar = toolbar ?: return "工具栏不可用"
-        armed = true
-        homeOwner = service.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
-            android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
-        panel = systemPanel(null)
-        service.listenForDemoClicks(true)
-        finishButton?.text = "完成录制"
-        bar.removeViewAt(1)
-        toggle = toolButton().apply {
-            setOnClickListener { setTouchMode(!touchMode) }
-            bar.addView(this)
-        }
-        bar.addView(toolButton().apply {
-            text = "系统操作"
-            setOnClickListener {
-                val menu = android.widget.PopupMenu(service, this)
-                ShortcutStep.SystemAction.values().forEach { action ->
-                    menu.menu.add(action.label).setOnMenuItemClickListener {
-                        if (recording && unlocked()) VoiceControlService.execute(action.command)
-                        true
-                    }
-                }
-                menu.show()
+    fun control(c: RecorderControl): String {
+        if (!demonstrating) return "请先开始示范"
+        if (phase == RecorderPhase.RELAYING && c in setOf(RecorderControl.FINISH, RecorderControl.PAUSE, RecorderControl.CANCEL)) {
+            if (afterRelay != RecorderControl.FINISH) afterRelay = c
+            return when (afterRelay) {
+                RecorderControl.FINISH -> "这一笔结束后完成录制"
+                RecorderControl.PAUSE -> "这一笔结束后暂停"
+                else -> "这一笔结束后回到常规录制"
             }
-        })
-        setTouchMode(false)
-        return "正在录制，完成后可以调整步骤"
+        }
+        when (c) {
+            RecorderControl.START -> if (preparing && unlocked()) {
+                service.listenForDemoClicks(true)
+                changePhase(RecorderPhase.NATIVE)
+                startPanelObservation()
+                startNavigation()
+            }
+            RecorderControl.PAUSE -> if (!preparing && phase != RecorderPhase.PAUSED) {
+                panelChecks.flush()
+                panelChecks.cancel()
+                events.flush()
+                flushReturn()
+                clearNavigation()
+                continuousPrecision = false
+                applyCheckpoint()
+                proxy.close()
+                events.reset()
+                generation++
+                dragPending = false
+                relayEcho = null
+                spokenTap = null
+                voiceSwipe = null
+                startPoint = null
+                relayPage = null
+                changePhase(RecorderPhase.PAUSED)
+                service.listenForDemoClicks(false)
+            }
+            RecorderControl.RESUME -> if (phase == RecorderPhase.PAUSED && unlocked()) {
+                lastStepAt = -1L
+                service.listenForDemoClicks(true)
+                changePhase(RecorderPhase.NATIVE)
+                startPanelObservation()
+                startNavigation()
+            }
+            RecorderControl.PRECISION -> if (recording && unlocked() && !dragPending) {
+                panelChecks.flush()
+                events.flush()
+                if ((demo?.steps?.size ?: 0) >= VoiceShortcut.LIMIT) return "步骤已满，请完成录制"
+                flushReturn()
+                clearNavigation()
+                applyCheckpoint()
+                continuousPrecision = true
+                if (!armPrecision()) return "无法开启精准手势，已回到常规录制"
+            }
+            RecorderControl.CANCEL -> when (phase) {
+                RecorderPhase.READY -> finishDemo(true)
+                RecorderPhase.ARMED, RecorderPhase.CAPTURING -> leavePrecision()
+                else -> Unit
+            }
+            RecorderControl.FINISH -> finishDemo(true)
+        }
+        return when (phase) {
+            RecorderPhase.PAUSED -> "录制已暂停"
+            RecorderPhase.ARMED, RecorderPhase.CAPTURING -> "精准录制中，说「常规录制」可切回"
+            RecorderPhase.RELAYING -> "正在执行手势"
+            RecorderPhase.IDLE -> "请检查录好的步骤"
+            RecorderPhase.READY -> "先到目标页面，再开始录制"
+            RecorderPhase.NATIVE -> "正在录制"
+        }
     }
 
-    fun setTouchMode(enabled: Boolean) {
-        if (enabled && (!recording || dragPending)) return
-        if (touchMode == enabled && toggle?.text?.isNotEmpty() == true) return
-        touchMode = enabled
-        toggle?.text = if (enabled) "取消取点" else "定点手势"
-        handler.removeCallbacks(cancelPointCapture)
-        if (enabled) {
-            captureDrag()
-            if (captureView == null) setTouchMode(false)
-            else handler.postDelayed(cancelPointCapture, 15_000L)
-        } else clearDragCapture()
+    private fun origin(pkg: String) = pkg == homePackage || pkg == service.packageName
+
+    private fun launchEntry(pkg: String): ShortcutStep.OpenApp? {
+        if (origin(pkg) || pkg == "com.android.systemui" || pkg == "android") return null
+        launchEntries.get(pkg)?.let { return it }
+        val entry = runCatching {
+            service.getSystemService(LauncherApps::class.java).getActivityList(pkg, android.os.Process.myUserHandle())
+                .firstOrNull { it.componentName.packageName == pkg }
+        }.getOrNull() ?: return null
+        return ShortcutStep.OpenApp(entry.componentName.flattenToString(), entry.label.toString()).also { launchEntries.put(pkg, it) }
     }
 
-    fun scrolled(event: AccessibilityEvent) {
-        if (!recording || touchMode || dragPending || android.os.Build.VERSION.SDK_INT < 28) return
-        val owner = homeOwner ?: return
-        if (event.packageName?.toString() != owner || !unlocked()) return
-        val command = homeSwipe.observe(event.scrollDeltaX, event.scrollDeltaY, event.eventTime,
-            android.view.ViewConfiguration.get(service).scaledTouchSlop) ?: return
-        if (currentOwner() == owner) append(ShortcutStep.Swipe(command, owner))
+    private fun rememberStart(entry: ShortcutStep.OpenApp?) {
+        val s = demo ?: return
+        val updated = entry?.let(s::rememberStart) ?: return
+        if (updated !== s) { demo = updated; store.draft = updated }
+    }
+
+    private fun clearNavigation() {
+        navigation.reset()
+        returns.reset()
+        spokenBackAt = -1L
+        handler.removeCallbacks(commitReturn)
+        windowRetry?.let(handler::removeCallbacks)
+        windowRetry = null
+    }
+
+    private fun startNavigation() {
+        clearNavigation()
+        homePackage = resolveHomePackage()
+        recordingFloor = demo?.steps?.size ?: 0
+        val front = targets.foreground() ?: return
+        navigation.enter(front.owner, front.screen, origin(front.owner), false, SystemClock.uptimeMillis())
+        rememberStart(launchEntry(front.owner))
+    }
+
+    private fun backStep() = ShortcutStep.System(ShortcutStep.SystemAction.BACK,
+        navigation.owner.takeUnless { origin(it) || it == "com.android.systemui" }.orEmpty())
+
+    private fun flushReturn() {
+        handler.removeCallbacks(commitReturn)
+        returns.flush()?.let(::append)
+    }
+
+    private fun nativeBack(time: Long) {
+        val voiceEcho = spokenBackAt >= 0 && time - spokenBackAt in -40..450
+        spokenBackAt = -1L
+        val step = backStep()
+        val record = returns.acceptClick(time, step.owner)
+        flushReturn()
+        navigation.acted(navigation.owner, time, back = true)
+        if (!voiceEcho && record) append(step)
+    }
+
+    private fun opened(entry: ShortcutStep.OpenApp, from: String) {
+        events.flush()
+        flushReturn()
+        val s = demo ?: return
+        if (origin(from)) demo = s.beforeOpen(from, recordingFloor)
+        rememberStart(entry)
+        append(entry)
+    }
+
+    private fun observeWindow(front: ShortcutTargets.Foreground, time: Long) {
+        val from = navigation.owner
+        val isOrigin = origin(front.owner)
+        val entry = if (from != front.owner && !isOrigin) launchEntry(front.owner) else null
+        val change = navigation.enter(front.owner, front.screen, isOrigin, entry != null, time)
+        if (change.opened && entry != null) opened(entry, from)
+        else if (from != front.owner) {
+            flushReturn()
+            rememberStart(entry)
+        }
+        if (change.back) {
+            flushReturn()
+            returns.schedule(time, backStep())
+            handler.postDelayed(commitReturn, 180)
+        }
+    }
+
+    fun windowEvent(e: AccessibilityEvent) {
+        targets.windowChanged(e)
+        if (!demonstrating || !unlocked()) return
+        val page = targets.pageFor(e.windowId)
+        val system = SystemPanelLayout.systemOwner(e.packageName?.toString()) || SystemPanelLayout.systemOwner(page?.owner)
+        if (phase == RecorderPhase.RELAYING) { if (page != null && !system) relayPage = page; return }
+        if (!recording || e.eventTime < nativeSince) return
+        if (system || e.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED || panels.visible != null) {
+            panelWindows.windowHint(e)
+            val removed = android.os.Build.VERSION.SDK_INT >= 28 && e.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
+                e.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_REMOVED != 0
+            if (removed && e.windowId == panels.visible?.windowId) observePanel(immediate = true)
+            panelChecks.request()
+        }
+        // A banner or shade must not make the previous app step wait for a transient system window.
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED && android.os.Build.VERSION.SDK_INT >= 28 &&
+            e.windowChanges and (AccessibilityEvent.WINDOWS_CHANGE_ACTIVE or AccessibilityEvent.WINDOWS_CHANGE_FOCUSED) != 0) {
+            targets.foreground(e.windowId)?.takeIf { it.owner != navigation.owner &&
+                !SystemPanelLayout.systemOwner(it.owner) }?.let { observeWindow(it, e.eventTime) }
+        }
+        if (system) return
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val owner = e.packageName?.toString() ?: return
+            val type = e.className?.toString().orEmpty()
+            if (type.contains("PopupWindow") || type.endsWith("Dialog") || type.endsWith("Toast")) return
+            events.flush()
+            val id = e.windowId
+            val time = e.eventTime
+            if (page == null || page.windowType == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) {
+                windowRetry?.let(handler::removeCallbacks)
+                val title = targets.eventTitle(e)
+                val front = targets.foreground(id, owner, title)
+                if (front != null) observeWindow(front, time)
+                else {
+                    // The accessibility event can precede publication of the active window.
+                    windowRetry = object : Runnable {
+                        private var retried = false
+                        override fun run() {
+                            if (!recording || time < nativeSince || windowRetry !== this) return
+                            val latest = targets.foreground(id, owner, title)
+                            if (latest != null) observeWindow(latest, time)
+                            else if (!retried) { retried = true; handler.postDelayed(this, 220) }
+                        }
+                    }.also { handler.postDelayed(it, 80) }
+                }
+            }
+        }
+        if (page != null && page.owner != service.packageName && !returns.waiting) scheduleCheckpoint(page)
+    }
+
+    private fun scheduleCheckpoint(p: StepPage) {
+        val step = demo?.steps?.lastOrNull() ?: return
+        val launch = step.action() as? ShortcutStep.OpenApp
+        if (launch != null && launch.component.substringBefore('/') != p.owner) return
+        if (SystemClock.uptimeMillis()-lastStepAt !in 0..2500) return
+        if ((step.action() as? ShortcutStep.Captured)?.data?.target?.page == p) return
+        pendingPage = p
+        pendingAction = step
+        handler.removeCallbacks(confirmPage)
+        handler.postDelayed(confirmPage,220)
+    }
+
+    private fun applyCheckpoint() {
+        val p = pendingPage ?: return
+        val step = pendingAction
+        pendingPage = null
+        pendingAction = null
+        handler.removeCallbacks(confirmPage)
+        val s = demo ?: return
+        if (step != null && step === s.steps.lastOrNull() && targets.visible(p)) {
+            val next = s.copy(steps = s.steps.dropLast(1)+ShortcutStep.Checked(step.action(),p))
+            demo = next
+            store.draft = next
+        }
+    }
+
+    private fun leavePrecision() {
+        continuousPrecision = false
+        proxy.close()
+        changePhase(RecorderPhase.NATIVE)
+        // Everything visible at handover happened in precise mode and already owns its step.
+        panels.observe(panelWindows.read(), SystemClock.uptimeMillis(), immediate = true)
+        panelChecks.request()
+        startNavigation()
+    }
+
+    private fun armPrecision(): Boolean {
+        if (proxy.arm()) { changePhase(RecorderPhase.ARMED); return true }
+        leavePrecision()
+        return false
+    }
+
+    private fun proxyEnded(step: RecordedAction?, message: String?) {
+        if (!demonstrating) return
+        val spoken = spokenRelayStep
+        spokenRelayStep = null
+        spokenRelay = false
+        changePhase(RecorderPhase.NATIVE)
+        if (step != null) {
+            relayEcho = GestureEcho(step, relayWindowStart, SystemClock.uptimeMillis())
+            claimEdgePull(step)
+            appendCaptured(step)
+        } else if (message == null && spoken != null) append(spoken)
+        if (step != null || spoken != null && message == null) relayPage?.let(::scheduleCheckpoint)
+        relayPage = null
+        val next = precisionAfterStroke(continuousPrecision, afterRelay, demo?.steps?.size ?: 0)
+        afterRelay = null
+        when (next) {
+            RecorderControl.PRECISION -> if (!armPrecision()) VoiceControlService.updateBar("已回到常规录制")
+            RecorderControl.PAUSE, RecorderControl.FINISH -> control(next)
+            else -> leavePrecision()
+        }
+        if (message != null) VoiceControlService.updateBar(message)
+    }
+
+    fun nativeEvent(e: AccessibilityEvent) {
+        if (!recording || dragPending || e.eventTime < nativeSince ||
+            e.packageName?.toString() == service.packageName || !unlocked()) return
+        val owner = e.packageName?.toString() ?: return
+        val system = SystemPanelLayout.systemOwner(owner)
+        if (system && (e.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED || e.eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED))
+            panelChecks.flush()
+        if (owner != navigation.owner && !system) {
+            val front = targets.foreground(e.windowId, owner)
+            if (front != null) observeWindow(front, e.eventTime)
+            else if (origin(owner)) return  // A detached launcher icon can deliver its click after the app opens.
+        }
+        events.accept(e, service.shortcutScreenSize()) { target, type, time, dx, dy ->
+            if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+                if (system && SystemPanelLayout.shadeScroller(target.id.substringAfterLast('/'), target.kind) &&
+                    panels.openingScroll(e.windowId, time)) {
+                    panelChecks.request()
+                    return@accept true
+                }
+                val echo = relayEcho?.scroll(target, time, dx, dy) == true
+                val voice = voiceSwipe
+                if (!echo && voice != null && time in voice.started..(voice.started + 800) &&
+                    voice.step.owner == target.page.owner && voice.step.command == RecordedAction.scrollCommand(dx, dy)) {
+                    if (voice.target == null) voice.target = target
+                }
+                if (!echo) { flushReturn(); navigation.acted(target.page.owner, time) }
+                echo
+            } else {
+                val (w, h) = service.shortcutScreenSize()
+                val tap = spokenTap
+                val box = target.box
+                val inside = tap != null && tap.x.toDouble() / w in box.left..box.right && tap.y.toDouble() / h in box.top..box.bottom
+                val voice = target.page.owner == receiptOwner && tap?.isReceipt(time, inside, target.text) == true
+                if (voice) spokenTap = null
+                val back = type == AccessibilityEvent.TYPE_VIEW_CLICKED && RecordedBack.described(target.desc)
+                val inferred = back && !returns.acceptClick(time, target.page.owner)
+                val suppressed = voice || inferred || relayEcho?.click(target, time) == true
+                if (!suppressed) {
+                    flushReturn()
+                    navigation.acted(target.page.owner, time, back)
+                }
+                suppressed
+            }
+        }
     }
 
     fun systemDispatched(command: String) {
-        if (!recording) return
-        if (command in ShortcutStep.swipeNames) {
-            currentOwner()?.let { owner ->
-                if (owner == homeOwner && command in setOf("swipe_left", "swipe_right"))
-                    homeSwipe.ignoreThrough(SystemClock.uptimeMillis() + 900, if (command == "swipe_left") 1 else -1)
-                append(ShortcutStep.Swipe(command, owner))
+        if (!acceptsVoiceSteps) return
+        val action = ShortcutStep.SystemAction.values().firstOrNull { it.command == command }
+        if (action == null && command !in ShortcutStep.swipeNames) return
+        events.flush()
+        val time = SystemClock.uptimeMillis()
+        val back = action == ShortcutStep.SystemAction.BACK
+        val record = !back || returns.acceptClick(time, backStep().owner)
+        flushReturn()
+        navigation.acted(navigation.owner, time, back)
+        if (!record) return
+        if (back) spokenBackAt = time
+        if (action == null) {
+            currentOwner()?.let {
+                val fallback = ShortcutStep.Swipe(command, it)
+                append(fallback)
+                voiceSwipe = VoiceSwipe(fallback, SystemClock.uptimeMillis())
             }
             return
         }
-        val action = ShortcutStep.SystemAction.values().firstOrNull { it.command == command } ?: return
+
         if (action == ShortcutStep.SystemAction.NOTIFICATIONS || action == ShortcutStep.SystemAction.CONTROLS) {
-            panel = action
-            lastPanelAction = SystemClock.uptimeMillis()
+            panels.alreadyRecorded(action, time)
+            if (recording) panelChecks.request()
         }
+        append(if (action == ShortcutStep.SystemAction.BACK) backStep() else ShortcutStep.System(action))
+    }
+
+    private fun startPanelObservation() {
+        panelChecks.cancel()
+        panelWindows.clearHint()
+        val scene = panelWindows.read()
+        panels.start(scene)
+        if (scene === PanelScene.Unknown) panelChecks.request()
+    }
+
+    fun panelContentChanged(event: AccessibilityEvent) {
+        if (!recording || event.eventTime < nativeSince || !SystemPanelLayout.systemOwner(event.packageName?.toString())) return
+        panelWindows.windowHint(event)
+        panelChecks.request()
+    }
+
+    private fun observePanel(immediate: Boolean = false) {
+        if (!recording || inPrecision || dragPending || !unlocked()) return
+        val action = panels.observe(panelWindows.read(), SystemClock.uptimeMillis(), immediate)
+        if (panels.confirming) panelChecks.confirm()
+        if (action == null) return
+        events.flush()
+        flushReturn()
         append(ShortcutStep.System(action))
     }
 
-    private fun systemPanel(event: AccessibilityEvent?): ShortcutStep.SystemAction? {
-        val root = service.rootInActiveWindow ?: return null
-        try {
-            if (root.packageName?.toString() != "com.android.systemui") return null
-            val eventClass = event?.className?.toString().orEmpty().lowercase()
-            val title = event?.text?.singleOrNull()?.toString()?.trim()?.lowercase()
-            if ("controlcenter" in eventClass || title in setOf("控制中心", "control center", "quick settings"))
-                return ShortcutStep.SystemAction.CONTROLS
-            if ("notificationshade" in eventClass || title in setOf("通知栏", "通知中心", "notification shade"))
-                return ShortcutStep.SystemAction.NOTIFICATIONS
-            fun visible(id: String): Boolean {
-                val nodes = root.findAccessibilityNodeInfosByViewId("com.android.systemui:id/$id").orEmpty()
-                return try { nodes.any { it.isVisibleToUser } } finally { nodes.forEach { it.recycle() } }
-            }
-            return when {
-                visible("control_center_panel") -> ShortcutStep.SystemAction.CONTROLS
-                visible("notification_stack_scroller") -> ShortcutStep.SystemAction.NOTIFICATIONS
-                visible("qs_panel") -> ShortcutStep.SystemAction.CONTROLS
-                else -> null
-            }
-        } finally { root.recycle() }
+    private fun claimEdgePull(step: RecordedAction) {
+        if (step.kind != RecordedKind.GESTURE) return
+        val from = step.path.first()
+        val to = step.path.last()
+        val h = service.shortcutScreenSize().second
+        val edge = (40 * service.resources.displayMetrics.density).roundToInt()
+        val slop = android.view.ViewConfiguration.get(service).scaledTouchSlop
+        if (SystemPanelLayout.possibleEdgePull(from, to, h, edge, slop))
+            panels.alreadyRecorded(null, SystemClock.uptimeMillis())
     }
 
-    fun panelChanged(event: AccessibilityEvent) {
-        if (!recording || !unlocked() || event.packageName?.toString() == service.packageName) return
-        val action = systemPanel(event)
-        if (!edgeInFlight && action != null && action != panel && SystemClock.uptimeMillis() - lastPanelAction > 900)
-            append(ShortcutStep.System(action))
-        if (action != null || foreground() != "com.android.systemui") panel = action
-    }
-
-    private fun clearDragCapture() {
-        val old = captureView
-        captureView = null
-        old?.let { runCatching { windows.removeViewImmediate(it) } }
-    }
-
-    private fun captureDrag() {
+    private fun appendCaptured(action: RecordedAction) {
+        val t = action.target
+        if (demo?.let { it.autoStart && it.component.isEmpty() && it.steps.isEmpty() } == true)
+            rememberStart(launchEntry(t.page.owner))
+        val voice = voiceSwipe
         val s = demo ?: return
-        if (!touchMode || captureView != null || !recording || !unlocked()) return
-        val overlay = View(service).apply { setBackgroundColor(Color.TRANSPARENT) }
-        var down: Pair<Int, Int>? = null
-        var marker: String? = null
-        var window: Int? = null
-        overlay.setOnTouchListener { _, event ->
-            val p = event.rawX.toInt() to event.rawY.toInt()
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    handler.removeCallbacks(cancelPointCapture)
-                    down = p
-                    window = service.shortcutWindowAt(p.first, p.second)?.id
-                    marker = service.shortcutAnchor(p.first, p.second)
-                }
-                MotionEvent.ACTION_UP -> {
-                    setTouchMode(false)
-                    val from = down
-                    val size = service.shortcutScreenSize()
-                    val edge = from?.let { ShortcutStep.edgePull(it.first, it.second, p.first, p.second,
-                        size.first, size.second, (service.resources.displayMetrics.density * 30).toInt()) }
-                    if (edge != null && unlocked()) {
-                        val token = generation
-                        edgeInFlight = true
-                        dragPending = true
-                        if (!send(from, p, 420L) { ok ->
-                            if (token == generation && recording) {
-                                dragPending = false
-                                edgeInFlight = false
-                                if (ok) {
-                                    lastPanelAction = SystemClock.uptimeMillis()
-                                    append(edge)
-                                }
-                            }
-                        }) { edgeInFlight = false; dragPending = false }
-                    } else if (from != null && marker != null && service.shortcutWindowAt(from.first, from.second)?.id == window) {
-                        val slop = android.view.ViewConfiguration.get(service).scaledTouchSlop
-                        val to = if (kotlin.math.abs(from.first - p.first) <= slop && kotlin.math.abs(from.second - p.second) <= slop) from else p
-                        VoiceControlService.updateBar(recordDrag(s, from, to, marker!!))
-                    } else VoiceControlService.updateBar("未能确认位置，请重新示范")
-                }
-                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> if (captureView === overlay) {
-                    setTouchMode(false)
-                }
-            }
-            true
+        val last = s.steps.lastOrNull()
+        if (action.kind == RecordedKind.SCROLL && voice != null && last?.action() === voice.step &&
+            voice.target?.sameControl(t) == true && voice.step.command == RecordedAction.scrollCommand(action.dx, action.dy)) {
+            val measured = ShortcutStep.Captured(action)
+            val replacement = if (last is ShortcutStep.Checked) last.copy(action = measured) else measured
+            val updated = s.copy(steps = s.steps.dropLast(1) + replacement)
+            if (pendingAction === last) pendingAction = replacement
+            demo = updated
+            store.draft = updated
+            voiceSwipe = null
+            refreshCapsule()
+            return
         }
-        val params = WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT)
-        if (runCatching { windows.addView(overlay, params) }.isSuccess) {
-            captureView = overlay
-            toolbar?.let { bar ->
-                runCatching {
-                    windows.removeViewImmediate(bar)
-                    windows.addView(bar, toolbarParams)
-                }.onFailure { finishDemo(true) }
-            }
-        }
+        append(ShortcutStep.Captured(action))
     }
 
     private fun append(step: ShortcutStep) {
+        applyCheckpoint()
         val s = demo ?: return
+        if (!acceptsVoiceSteps) return
+        if (spokenRelay) { spokenRelayStep = step; return }
         if (s.steps.size >= VoiceShortcut.LIMIT) {
-            finishDemo(true)
-            VoiceControlService.updateBar("步骤已满，请检查录制结果")
+            VoiceControlService.updateBar("步骤已满，请完成录制")
             return
         }
-        val resolved = if (step is ShortcutStep.Tap) launcherStep(step) ?: step else step
-        val updated = s.copy(steps = s.steps + resolved)
+        val updated = s.copy(steps = s.steps + step)
         demo = updated
         store.draft = updated
-        finishButton?.text = "完成录制 · ${updated.steps.size}"
+        lastStepAt = SystemClock.uptimeMillis()
+        voiceSwipe = null
+        refreshCapsule()
     }
-
-    private fun launcherStep(tap: ShortcutStep.Tap): ShortcutStep.OpenApp? = runCatching {
-        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        val pkg = service.packageManager.resolveActivity(home, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
-        if (tap.owner != pkg) return null
-        val entry = service.getSystemService(LauncherApps::class.java)
-            .getActivityList(null, android.os.Process.myUserHandle()).singleOrNull {
-                it.label.toString().trim().equals(tap.label, ignoreCase = true)
-            } ?: return null
-        ShortcutStep.OpenApp(entry.componentName.flattenToString(), tap.label)
-    }.getOrNull()
 
     fun launched(component: ComponentName, name: String) {
-        if (recording) append(ShortcutStep.OpenApp(component.flattenToString(), name))
-    }
-
-    fun clicked(event: AccessibilityEvent) {
-        val owner = event.packageName?.toString() ?: return
-        if (!recording || touchMode || dragPending || owner == service.packageName || event.isPassword || !unlocked()) return
-        var button: ShortcutStep.ButtonAt? = null
-        val node = event.source
-        val label = try {
-            if (node?.isPassword == true || node?.isEditable == true) return
-            val name = sequenceOf(node?.contentDescription, node?.text, event.contentDescription, event.text.singleOrNull())
-                .mapNotNull { it?.toString()?.trim() }.firstOrNull { it.length in 1..80 }
-            val tap = spokenTap
-            if (tap != null && tap.isReceipt(event.eventTime,
-                    node?.let { Rect().also(it::getBoundsInScreen).contains(tap.x, tap.y) }, name)) {
-                spokenTap = null
-                return
-            }
-            if (name == null && node != null) {
-                val rect = Rect().also(node::getBoundsInScreen)
-                val size = service.shortcutScreenSize()
-                if (rect.centerX() in 0 until size.first && rect.centerY() in 0 until size.second && !rect.isEmpty)
-                    button = ShortcutStep.ButtonAt(owner, node.viewIdResourceName.orEmpty(), node.className?.toString().orEmpty(),
-                        rect.centerX(), rect.centerY(), size.first, size.second)
-            }
-            name
-        } finally { node?.recycle() }
-        if (label != null) append(ShortcutStep.Tap(label, owner))
-        else if (button != null) append(button)
-        else VoiceControlService.updateBar("这个按钮没有名称，可以用「定点手势」录一次")
-    }
-
-    fun spokenClick(label: String, point: Pair<Float, Float>) {
-        val owner = currentOwner() ?: return
-        if (!recording || label.length !in 1..80 || owner == service.packageName) return
-        spokenTap = DemonstratedTap(label, point.first.toInt(), point.second.toInt(), SystemClock.uptimeMillis())
-        append(ShortcutStep.Tap(label, owner))
+        if (!acceptsVoiceSteps) return
+        val entry = ShortcutStep.OpenApp(component.flattenToString(), name)
+        navigation.launched(component.packageName, SystemClock.uptimeMillis())
+        opened(entry, navigation.owner)
     }
 
     fun describePoint(x: Int, y: Int): ShortcutStep? {
-        val window = service.shortcutWindowAt(x, y) ?: return null
-        val owner = window.root?.packageName?.toString() ?: return null
-        val anchor = service.shortcutAnchor(x, y) ?: return null
-        service.shortcutLabelAt(x, y)?.let { return ShortcutStep.Tap(it, owner) }
-        val size = service.shortcutScreenSize()
-        return ShortcutStep.ButtonAt(owner, anchor, "@anchor", x, y, size.first, size.second)
+        val target = targets.at(x, y) ?: return null
+        val (w, h) = service.shortcutScreenSize()
+        if (x !in 0 until w || y !in 0 until h || w < 2 || h < 2) return null
+        val point = TracePoint(x.toDouble() / (w - 1), y.toDouble() / (h - 1), 0)
+        return ShortcutStep.Captured(RecordedAction(RecordedKind.TAP, target, listOf(point)))
     }
 
     fun numberTapped(step: ShortcutStep, x: Int, y: Int) {
-        if (!recording) return
-        spokenTap = DemonstratedTap((step as? ShortcutStep.Tap)?.label.orEmpty(), x, y, SystemClock.uptimeMillis())
-        append(step)
+        if (!acceptsVoiceSteps) return
+        events.flush()
+        val captured = step as? ShortcutStep.Captured ?: return
+        flushReturn()
+        navigation.acted(captured.data.target.page.owner, SystemClock.uptimeMillis())
+        receiptOwner = captured.data.target.page.owner
+        spokenTap = DemonstratedTap(captured.data.target.text,x,y,SystemClock.uptimeMillis())
+        appendCaptured(captured.data)
     }
 
     fun markDrag(end: Boolean): String {
         val s = demo ?: return "请先开始示范"
-        val root = service.rootInActiveWindow ?: return "当前页面尚未就绪"
+        if (!recording || dragPending) return "请先回到录制"
         val point = service.shortcutGridPoint() ?: return "请先显示网格，用数字选好位置"
+        val target = targets.at(point.first, point.second) ?: return "这个位置暂时不能录制"
         if (!end) {
-            val anchor = service.shortcutAnchor(point.first, point.second) ?: return "起点缺少可核对的页面标记"
             startPoint = point
-            startAnchor = anchor
-            startWindow = root.windowId
+            startTarget = target
+            startWindow = service.shortcutWindowAt(point.first, point.second)?.id
             VoiceControlService.showGrid()
             return "起点已记住，用网格选终点，再说「拖动终点」"
         }
         val start = startPoint ?: return "请先说「拖动起点」"
-        if (root.windowId != startWindow || service.shortcutAnchor(start.first, start.second) != startAnchor)
-            return "页面已变化，请重新选起点"
+        val original = startTarget ?: return "请重新选起点"
+        val current = targets.at(start.first, start.second)
+        if (current == null || !original.sameControl(current) || !original.labelsAgree(current) ||
+            service.shortcutWindowAt(start.first, start.second)?.id != startWindow || !unlocked()) return "页面已变化，请重新选起点"
+        events.flush()
+        if (s.steps.size >= VoiceShortcut.LIMIT) return "步骤已满，请完成录制"
         startPoint = null
+        startTarget = null
         VoiceControlService.hideGrid()
-        return recordDrag(s, start, point, startAnchor ?: return "请重新选起点")
-    }
-
-    private fun recordDrag(s: VoiceShortcut, start: Pair<Int, Int>, point: Pair<Int, Int>, anchor: String): String {
-        val size = service.shortcutScreenSize()
-        val owner = service.shortcutWindowAt(start.first, start.second)?.root?.packageName?.toString() ?: return "页面未就绪"
-        if (!unlocked() ||
-            service.shortcutAnchor(start.first, start.second) != anchor) return "页面已变化，请重新示范"
-        val drag = ShortcutStep.Drag(start.first, start.second, point.first, point.second,
-            size.first, size.second, anchor, owner)
-        val tap = start == point
-        if ((!tap && !drag.valid()) || s.steps.size >= VoiceShortcut.LIMIT) return "未录入，请检查起点、终点或步骤数量"
-        if (dragPending) return "正在示范拖动"
-        val label = if (tap) service.shortcutLabelAt(start.first, start.second) else null
-        dragPending = true
+        val (w, h) = service.shortcutScreenSize()
+        if (w < 2 || h < 2) return "页面未就绪"
+        fun normalized(p: Pair<Int, Int>, time: Long) = TracePoint(
+            (p.first.toDouble() / (w - 1)).coerceIn(0.0, 1.0), (p.second.toDouble() / (h - 1)).coerceIn(0.0, 1.0), time)
+        val duration = if (start == point) 60L else 520L
+        val step = RecordedAction(RecordedKind.GESTURE, original,
+            listOf(normalized(start, 0), normalized(point, duration)), endpoint = target)
+        val started = SystemClock.uptimeMillis()
         val token = generation
-        val accepted = send(start, point, if (tap) 60L else 520L) { ok ->
-            if (generation != token || !recording) return@send
-            dragPending = false
-            if (ok && tap) spokenTap = DemonstratedTap(label.orEmpty(), start.first, start.second, SystemClock.uptimeMillis())
-            if (ok && owner == homeOwner && start.first != point.first)
-                homeSwipe.ignoreThrough(SystemClock.uptimeMillis() + 400, start.first.compareTo(point.first))
-            if (ok && label != null) append(ShortcutStep.Tap(label, owner))
-            else if (ok && tap) append(ShortcutStep.ButtonAt(owner, anchor, "@anchor", start.first, start.second, size.first, size.second))
-            else if (ok) append(drag)
+        dragPending = true
+        val accepted = send(start, point, duration) { ok ->
+            if (generation == token) {
+                dragPending = false
+                if (recording && ok) {
+                    relayEcho = GestureEcho(step, started, SystemClock.uptimeMillis())
+                    claimEdgePull(step)
+                    appendCaptured(step)
+                }
+            }
         }
         if (!accepted) dragPending = false
         return if (accepted) "正在示范手势" else "手势未执行"
+    }
+
+    fun dispatchSpoken(gesture: GestureDescription): Boolean {
+        if (phase == RecorderPhase.CAPTURING || phase == RecorderPhase.RELAYING) return false
+        if (phase == RecorderPhase.ARMED) {
+            spokenRelay = true
+            return proxy.spoken(gesture).also { if (!it) spokenRelay = false }
+        }
+        return runCatching { service.dispatchGesture(gesture, null, null) }.getOrDefault(false)
     }
 
     fun stop() {
@@ -471,13 +677,78 @@ internal class ShortcutController(private val service: VoiceControlService) {
         }.getOrDefault(false)
     }
 
+    private fun replayCaptured(a: RecordedAction, hit: ShortcutTargets.Hit, live: () -> Boolean,
+                               done: (Boolean) -> Unit): Boolean {
+        val point = hit.x to hit.y
+        val (w,h) = service.shortcutScreenSize()
+        return when (a.kind) {
+            RecordedKind.INPUT -> targets.edit(a).also { if (it) done(true) }
+            RecordedKind.TAP, RecordedKind.LONG_PRESS -> {
+                if (targets.click(a)) {
+                    done(true)
+                    true
+                } else {
+                    val current = targets.locate(a) ?: return false
+                    if (current != hit) return false
+                    send(point, point, if (a.kind == RecordedKind.LONG_PRESS)
+                        android.view.ViewConfiguration.getLongPressTimeout() + 100L else 60L, done)
+                }
+            }
+            RecordedKind.SCROLL -> {
+                val count = a.scrollStrokes()
+                if (count <= 0) return false
+                fun swipe(index: Int, current: ShortcutTargets.Hit): Boolean {
+                    if (!live()) return false
+                    val rect = current.bounds
+                    val halfX = a.dx / count * rect.width() / 2
+                    val halfY = a.dy / count * rect.height() / 2
+                    val from = (current.x + halfX).roundToInt() to (current.y + halfY).roundToInt()
+                    val to = (current.x - halfX).roundToInt() to (current.y - halfY).roundToInt()
+                    if (from == to || service.shortcutWindowAt(from.first, from.second)?.id != current.windowId ||
+                        service.shortcutWindowAt(to.first, to.second)?.id != current.windowId) return false
+                    return send(from, to, 430L) { ok ->
+                        if (!ok || !live()) done(false)
+                        else if (index + 1 == count) done(true)
+                        else handler.postDelayed({
+                            val next = if (live()) targets.locate(a) else null
+                            if (next == null || !swipe(index + 1, next)) done(false)
+                        }, 220L)
+                    }
+                }
+                swipe(0, hit)
+            }
+            RecordedKind.GESTURE -> {
+                // A thumb or percentage label can move as soon as the slider is used.
+                // A range drag stays in the original window and uses just its start anchor.
+                val end = if (a.target.range) hit else a.endpoint?.let { t ->
+                    if (t.sameControl(a.target) && t.labelsAgree(a.target)) hit
+                    else targets.locate(a.copy(target = t), a.path.last()) ?: return false
+                }
+                fun normalized(rect: android.graphics.Rect): FractionBox? {
+                    val clipped = android.graphics.Rect(rect)
+                    if (!clipped.intersect(0, 0, w, h)) return null
+                    return FractionBox(clipped.left.toDouble()/w, clipped.top.toDouble()/h,
+                        clipped.right.toDouble()/w, clipped.bottom.toDouble()/h)
+                }
+                val startBox = normalized(hit.bounds) ?: return false
+                val endBox = end?.let { normalized(it.bounds) ?: return false }
+                val mapped = a.retargetPath(startBox, endBox) ?: return false
+                fun windowAt(p: TracePoint) = service.shortcutWindowAt((p.x*(w-1)).roundToInt(), (p.y*(h-1)).roundToInt())?.id
+                if (windowAt(mapped.first()) != hit.windowId || end != null && windowAt(mapped.last()) != end.windowId) return false
+                gestures.send(mapped, live, done, range = a.target.range)
+            }
+        }
+    }
+
     fun play(s: VoiceShortcut, alive: () -> Boolean, allowAction: () -> Boolean, delayForSlot: () -> Long): String {
         stop()
         if (delayForSlot() > 0) return "刚刚操作较多，请稍后再说"
-        if (!unlocked() || !alive() || (s.component.isNotEmpty() && (!allowAction() || !launch(s)))) return "无法启动「${s.app}」"
+        val launchFirst = s.needsInitialLaunch(currentOwner())
+        if (!unlocked() || !alive() || (launchFirst && (!allowAction() || !launch(s)))) return "无法启动「${s.app}」"
         if (s.steps.isEmpty()) return "已打开「${s.app}」"
         val token = generation
         var index = 0
+        var waitPage: StepPage? = null
         var gate = ShortcutStepGate(SystemClock.elapsedRealtime())
         fun finish(message: String) {
             stop()
@@ -487,12 +758,27 @@ internal class ShortcutController(private val service: VoiceControlService) {
         val tick = object : Runnable {
             override fun run() {
                 if (generation != token || !alive() || !unlocked()) { if (generation == token) stop(); return }
-                val step = s.steps[index]
-                val active = service.rootInActiveWindow?.packageName?.toString()
+                waitPage?.let { page ->
+                    val ready = if (targets.visible(page)) 0 to 0 else null
+                    when (gate.observe(ready,SystemClock.elapsedRealtime())) {
+                        ShortcutStepGate.Decision.TIMEOUT -> { finish("已停在第 ${index} 步，目标页面尚未出现"); return }
+                        ShortcutStepGate.Decision.READY -> { waitPage = null; gate = ShortcutStepGate(SystemClock.elapsedRealtime()) }
+                        else -> { handler.postDelayed(this,250); return }
+                    }
+                }
+                if (index >= s.steps.size) { finish("已完成「${s.name}」"); return }
+                val step = s.steps[index].action()
+                val captured = (step as? ShortcutStep.Captured)?.data
+                val hit = captured?.let(targets::locate)
+                val active = currentOwner()
                 val system = step as? ShortcutStep.System
                 val expected = step.ownerOr(pkg(s))
-                val here = step is ShortcutStep.OpenApp || step is ShortcutStep.PullShade || system != null || (expected != null && active == expected)
+                val awaitingStart = launchFirst && index == 0 && pkg(s)?.let { it != active } == true
+                val here = !awaitingStart && (captured != null || step is ShortcutStep.OpenApp || step is ShortcutStep.PullShade ||
+                    (system != null && expected == null) || (expected != null && active == expected))
                 val target = if (!here) null else when (step) {
+                    is ShortcutStep.Captured -> hit?.let { it.x to it.y }
+                    is ShortcutStep.Checked -> null
                     is ShortcutStep.System, is ShortcutStep.OpenApp, is ShortcutStep.Swipe -> 0 to 0
                     is ShortcutStep.PullShade -> service.shortcutScreenSize().let { (if (step.right) it.first * 3 / 4 else it.first / 4) to 1 }
                     is ShortcutStep.ButtonAt -> service.shortcutButtonPoint(step)
@@ -518,18 +804,22 @@ internal class ShortcutController(private val service: VoiceControlService) {
                 if (!allowAction() || token != generation) { if (generation == token) stop(); return }
                 val end = if (step is ShortcutStep.Drag) step.endX to step.endY else target
                 gate.dispatched()
-                handler.postDelayed(this, gate.delayForCompletion(SystemClock.elapsedRealtime()))
+                val gestureTime = if (captured?.kind == RecordedKind.SCROLL) captured.scrollStrokes() * 650L
+                    else captured?.path?.lastOrNull()?.ms ?: 0L
+                handler.postDelayed(this,maxOf(gate.delayForCompletion(SystemClock.elapsedRealtime()),gestureTime+2500L))
                 fun advance(completed: Boolean) {
                     if (generation != token) return
                     handler.removeCallbacks(this)
                     if (!completed) { finish("第 ${index + 1} 步被中断"); return }
                     service.shortcutGestureFinished()
+                    waitPage = (s.steps[index] as? ShortcutStep.Checked)?.after
                     index++
-                    if (index == s.steps.size) { finish("已完成「${s.name}」"); return }
+                    if (index == s.steps.size && waitPage == null) { finish("已完成「${s.name}」"); return }
                     gate = ShortcutStepGate(SystemClock.elapsedRealtime())
                     handler.postDelayed(this, 350L)
                 }
                 val ok = when {
+                    captured != null && hit != null -> replayCaptured(captured,hit,{ token == generation && alive() && unlocked() },::advance)
                     system != null -> VoiceControlService.execute(system.action.command).also { if (it) advance(true) }
                     step is ShortcutStep.OpenApp -> launchComponent(step.component).also { if (it) advance(true) }
                     step is ShortcutStep.PullShade -> send(target, target.first to service.shortcutScreenSize().second / 2, 420L, ::advance)

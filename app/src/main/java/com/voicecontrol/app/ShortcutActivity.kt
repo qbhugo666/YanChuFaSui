@@ -103,10 +103,44 @@ internal class ShortcutActivity : ThemedActivity() {
     }
     private fun message(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
     private fun change(s: VoiceShortcut) { store.draft = s; editing = true; render() }
-    private fun input(title: String, hint: String, ok: (String) -> Unit) {
-        val field = EditText(this).apply { setSingleLine(); this.hint = hint }
-        AlertDialog.Builder(this).setTitle(title).setView(field).setNegativeButton("取消", null)
-            .setPositiveButton("确定") { _, _ -> ok(field.text.toString().trim()) }.show()
+    private fun editName(initial: String, applyName: (String) -> String?) {
+        val field = EditText(this).apply {
+            setSingleLine()
+            hint = "例如：看看动态"
+            setText(initial)
+            selectAll()
+        }
+        val dialog = AlertDialog.Builder(this).setTitle(if (initial.isEmpty()) "给语音口令起名" else "修改口令")
+            .setView(field).setNegativeButton("取消", null).setPositiveButton("保存", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val error = applyName(field.text.toString().trim())
+                if (error == null) dialog.dismiss() else field.error = error
+            }
+        }
+        dialog.show()
+    }
+    private fun rename(name: String) = editName(name) { next ->
+        store.rename(name, next).also { if (it == null) render() }
+    }
+
+    private fun savedRow(name: String, draft: VoiceShortcut?) {
+        val row = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
+        val open = actionButton(name, Style.ROW) {
+            val saved = store.get(name) ?: return@actionButton
+            if (draft == null || draft == saved) change(saved)
+            else confirm("打开会替换未保存的草稿，继续吗？") { change(saved) }
+        }
+        row.addView(open, LinearLayout.LayoutParams(0, -2, 1f))
+        val more = actionButton("⋯", Style.NEUTRAL) { }
+        more.contentDescription = "$name，更多操作"
+        more.setOnClickListener {
+            android.widget.PopupMenu(this, more).apply {
+                menu.add("修改口令").setOnMenuItemClickListener { rename(name); true }
+            }.show()
+        }
+        row.addView(more, LinearLayout.LayoutParams(dp(52), dp(48)))
+        group.addView(row)
     }
     private fun confirm(title: String, action: () -> Unit) {
         AlertDialog.Builder(this).setMessage(title).setNegativeButton("取消", null)
@@ -130,27 +164,26 @@ internal class ShortcutActivity : ThemedActivity() {
                 }
             )
             if (store.names().isNotEmpty()) { section(); text("已保存") }
-            for (name in store.names()) button(name) {
-                val saved = store.get(name) ?: return@button
-                if (draft == null || draft == saved) change(saved)
-                else confirm("打开会替换未保存的草稿，继续吗？") { change(saved) }
-            }
+            for (name in store.names()) savedRow(name, draft)
             return
         }
-        if (s.name.isNotBlank()) text("语音口令　执行${s.name}")
-        button("起点　${s.app.ifBlank { "当前位置" }}") { chooseStart(s) }
+        if (s.name.isNotBlank()) {
+            text("语音口令　执行${s.name}")
+            button("修改口令") { rename(s.name) }
+        }
+        val start = if (s.autoStart) s.app.ifBlank { "自动记住起始应用" } else s.app.ifBlank { "当前页面" }
+        button("起点　$start") { chooseStart(s) }
         button(if (s.steps.isEmpty()) "开始示范" else "继续示范", primary = true) {
             if (VoiceControlService.shortcuts?.beginDemo(s) != true) message("请确认无障碍服务已开启")
             else if (s.component.isEmpty()) moveTaskToBack(true)
         }
-        text("到目标页面后，点或说「开始录制」。手点和语音可以交替用。要记住一次拖动的起点和终点，点「定点手势」。")
+        text("到目标页面后，点或说「开始录制」。拖动步数可以移动胶囊。要连续记下点按和拖动，打开「精准手势」，再点一次就回到常规录制。")
         section()
         text("已录步骤 · ${s.steps.size}")
         for ((index, step) in s.steps.withIndex()) button("${index + 1}　${step.title()}") { editStep(s, index) }
         val saveButton = actionButton("保存快捷操作", Style.ACCENT) {
-            if (s.name.isNotBlank()) save(s) else input("给语音口令起名", "例如：看看动态") { name ->
-                if (VoiceShortcut.validName(name) && store.get(name) == null) save(s.copy(name = name))
-                else message("请用 1 到 24 个文字或数字，避开已有口令和「退出」")
+            if (s.name.isNotBlank()) save(s) else editName("") { name ->
+                store.nameError(name).also { if (it == null) save(s.copy(name = name)) }
             }
         }
         saveButton.isEnabled = s.steps.isNotEmpty() || s.component.isNotEmpty()
@@ -184,7 +217,7 @@ internal class ShortcutActivity : ThemedActivity() {
         }.show()
     }
 
-    private fun create() { change(VoiceShortcut("", "", "")) }
+    private fun create() { change(VoiceShortcut("", "", "", autoStart = true)) }
 
     private fun save(s: VoiceShortcut) {
         store.save(s)
@@ -194,11 +227,12 @@ internal class ShortcutActivity : ThemedActivity() {
     }
 
     private fun chooseStart(s: VoiceShortcut) {
-        AlertDialog.Builder(this).setTitle("执行时从哪里开始").setItems(arrayOf("当前位置", "桌面", "指定应用")) { _, i ->
+        AlertDialog.Builder(this).setTitle("执行时从哪里开始").setItems(arrayOf("自动记住起始应用", "当前页面", "桌面", "指定应用")) { _, i ->
             when (i) {
-                0 -> change(s.withStart("", ""))
-                1 -> change(s.withStart("桌面", VoiceShortcut.HOME))
-                2 -> {
+                0 -> change(s.withStart("", "").copy(autoStart = true))
+                1 -> change(s.withStart("", ""))
+                2 -> change(s.withStart("桌面", VoiceShortcut.HOME))
+                3 -> {
                     val entries = getSystemService(LauncherApps::class.java)
                         .getActivityList(null, android.os.Process.myUserHandle()).sortedBy { it.label.toString() }
                     AlertDialog.Builder(this).setTitle("选择起始应用").setItems(entries.map { it.label }.toTypedArray()) { _, n ->
