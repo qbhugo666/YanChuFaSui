@@ -13,17 +13,15 @@
 </p>
 
 <p align="center">
-  <a href="#开始使用">上手</a> · <a href="#常用口令">常用口令</a> · <a href="#实验室">实验室</a> · <a href="https://github.com/qbhugo666/YanChuFaSui/issues">反馈</a> · <a href="README_en.md">English</a>
+  <a href="#开始使用">上手</a> · <a href="#常用口令">常用口令</a> · <a href="#实验室">实验室</a> · <a href="https://github.com/qbhugo666/YanChuFaSui/issues">反馈</a> · <a href="https://x.com/qb2003qb" title="在 X 上查看开发手记">开发手记</a> · <a href="README_en.md">English</a>
 </p>
 
-**言出法随** 是一款开源的 Android 中文语音控制工具。手部操作不便时，你可以用声音翻页、回消息、切换应用。
-
-我在 [X（@qb2003qb）](https://x.com/qb2003qb) 上记录自己用声音操作手机的日常，也分享开发言出法随的故事。
+**言出法随** 是一款开源的安卓语音控制工具。手部操作不便时，你可以用中文口令翻页、回消息、切换应用。日常操作和听写都能离线完成。
 
 ## 开始使用
 
 1. **安装**　下载并安装 [APK](https://github.com/qbhugo666/YanChuFaSui/releases/latest)，需要 Android 7.0 或更高版本。
-2. **开启**　允许使用麦克风并开启无障碍服务。回到首页，若还没开始聆听，点「开始控制」。
+2. **开启**　允许使用麦克风，在系统「无障碍」设置里开启「言出法随」。回到首页，若尚未开始聆听，点「开始控制」。
 3. **点选**　说「显示编号」。要点的图标旁边是 **3**，就说 **「点击三」**。
 
 <p>
