@@ -1,0 +1,11 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:gravity="center_vertical" android:orientation="horizontal">
+    <TextView android:id="@+id/lab_memory_text" style="@style/PanelNote"
+        android:layout_width="0dp" android:layout_weight="1" android:layout_marginTop="0dp"
+        android:textSize="15sp" android:textColor="@color/text_body" android:lineSpacingExtra="2dp"
+        android:paddingTop="10dp" android:paddingBottom="10dp" />
+    <Button android:id="@+id/lab_forget" style="@style/LabKeyAction"
+        android:layout_width="wrap_content" android:layout_weight="0" android:minWidth="60dp"
+        android:textColor="@color/shortcut_discard_text" android:text="@string/lab_forget" />
+</LinearLayout>

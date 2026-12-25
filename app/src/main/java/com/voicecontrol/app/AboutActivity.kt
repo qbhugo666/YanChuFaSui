@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 
@@ -16,6 +17,7 @@ class AboutActivity : ThemedActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_about)
+        findViewById<ScrollView>(R.id.about_scroll).bindHeaderEdge(findViewById(R.id.scroll_edge))
 
         findViewById<android.view.View>(R.id.btn_back).setOnClickListener { finish() }
 

@@ -7,5 +7,8 @@
         <item name="android:windowBackground">@color/page_bg</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:colorAccent">@color/session_tint_text</item>
+        <item name="android:colorControlActivated">@color/accent_brand</item>
+        <item name="android:alertDialogTheme">@style/VoiceAlert</item>
     </style>
 </resources>

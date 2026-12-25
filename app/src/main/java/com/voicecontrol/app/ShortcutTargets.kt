@@ -85,6 +85,21 @@ internal class ShortcutTargets(private val service: VoiceControlService) {
     }
 
     data class Foreground(val owner: String, val screen: RecorderPage)
+    fun changedActiveApp(previous: String): Foreground? {
+        fun focusedApp() = foreground()?.takeIf { it.owner != previous &&
+            it.owner != service.packageName && !SystemPanelLayout.systemOwner(it.owner) }
+        val root = service.rootInActiveWindow ?: return focusedApp()
+        try {
+            val owner = root.packageName?.toString() ?: return null
+            if (owner == previous) return null
+            if (owner == service.packageName || SystemPanelLayout.systemOwner(owner)) return focusedApp()
+            val window = root.window ?: return foreground(eventOwner = owner)
+            return try {
+                if (window.type != Window.TYPE_APPLICATION) null
+                else Foreground(owner, RecorderPage(activityFor(root.windowId, owner), root.windowId, ""))
+            } finally { window.recycle() }
+        } finally { root.recycle() }
+    }
     fun eventTitle(e: AccessibilityEvent): String {
         val pane = Build.VERSION.SDK_INT >= 28 && e.contentChangeTypes and
             (AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED or AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE) != 0

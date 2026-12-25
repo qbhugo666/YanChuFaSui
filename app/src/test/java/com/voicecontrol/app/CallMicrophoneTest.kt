@@ -5,6 +5,28 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class CallMicrophoneTest {
+    @Test fun sharedCaptureSurvivesKeyboardClosingWhileAnotherRecorderIsStillActive() {
+        val policy = SharedCapturePolicy()
+        assertEquals(true, policy.decide(true, true, true, 2))
+        assertEquals(true, policy.decide(true, false, false, 2))
+        assertEquals(false, policy.decide(true, false, false, 1))
+        assertEquals(true, policy.decide(true, true, true, null))
+        assertEquals(false, policy.decide(true, false, false, null))
+    }
+
+    @Test fun bothPhoneAndVoiceCallsStaySharedUntilNormalModeIsStable() {
+        for (mode in listOf(AudioManager.MODE_IN_CALL, AudioManager.MODE_IN_COMMUNICATION)) {
+            val delay = CallEndDelay()
+            val daily = CallMicrophone.select(AudioManager.MODE_NORMAL, 37, true)
+            val active = CallMicrophone.select(mode, 37, true)
+            assertEquals(CallMicrophone.SHARED, active)
+            assertEquals(0L, delay.remaining(daily, active, 0))
+            assertEquals(1200L, delay.remaining(active, daily, 1000))
+            assertEquals(1L, delay.remaining(active, daily, 2199))
+            assertEquals(0L, delay.remaining(active, daily, 2200))
+        }
+    }
+
     @Test fun keyboardSharingStartsOnSilenceAndEndsWhenKeyboardCloses() {
         val p = SharedCapturePolicy()
         assertEquals(false, p.decide(true, true, false, null))

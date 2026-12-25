@@ -22,7 +22,7 @@ internal class ShortcutGesturePlayer(private val service: VoiceControlService, p
         val slop = if (range) 0f else (ViewConfiguration.get(service).scaledTouchSlop / 3f).coerceAtLeast(1f)
         val spans = GestureTiming.strokes(points,width,height,slop)
         if (spans.size > 1 && Build.VERSION.SDK_INT < 26) {
-            VoiceControlService.updateBar("此系统无法保留手势中途停顿")
+            VoiceControlService.updateBar("无法记录中途停顿")
             return false
         }
         var previous: GestureDescription.StrokeDescription? = null
@@ -224,7 +224,7 @@ internal class SingleGestureProxy(private val service: VoiceControlService, priv
                     }
                     sample(e.rawX, e.rawY, e.eventTime)
                     view.move(e.x, e.y)
-                    if (points.size >= GestureTiming.MAX_POINTS) { end(null, "轨迹过长，请分两步示范"); return@setOnTouchListener true }
+                    if (points.size >= GestureTiming.MAX_POINTS) { end(null, "轨迹过长\n请分两步示范"); return@setOnTouchListener true }
                     if (e.actionMasked == MotionEvent.ACTION_MOVE) { watchHold(); return@setOnTouchListener true }
                     view.clear()
                     if (points.size == 1) points.add(points.first().copy(ms = 1))
@@ -239,11 +239,11 @@ internal class SingleGestureProxy(private val service: VoiceControlService, priv
                         if (service.shortcutScreenSize() != (w to h) || capsuleCovers(x, y) ||
                             service.shortcutWindowAt(x, y)?.id != windowId ||
                             targets.at(x, y)?.let { target.sameControl(it) && target.labelsAgree(it) } != true) {
-                            end(null, "目标已变化，这一步未执行")
+                            end(null, "目标已变化\n本步未执行")
                         } else {
                             handler.postDelayed(timeout, points.last().ms + 3000)
                             val sent = gestures.send(points, { gate.relaying(ticket) && live() }, { ok ->
-                                if (gate.relaying(ticket)) end(if (ok) step else null, if (ok) null else "手势中断，这一步未录入")
+                                if (gate.relaying(ticket)) end(if (ok) step else null, if (ok) null else "手势中断\n本步未录入")
                             }, range = target.range)
                             if (!sent && gate.relaying(ticket)) end(null, "手势未执行")
                         }

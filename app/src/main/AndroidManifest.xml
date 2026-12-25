@@ -2,12 +2,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- 仅供用户主动启用并唤起的实验室功能。常规语音控制不依赖网络。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <!-- 录音权限：会话期间占用麦克风做语音识别 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- 前台服务权限 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- Android 14+ 要求：前台服务使用麦克风需单独声明 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- 仅在通知已获准时更新会话信息，不主动请求通知授权。 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 请求忽略电池优化：无障碍服务长期存活的系统级前提（MIUI 省电策略会杀进程→无障碍被解绑）。
          国内市场无 Play 政策限制，这是国内保活的标准做法（一次授权、永久生效） -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
@@ -37,6 +41,9 @@
 
     <application
         android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:usesCleartextTraffic="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:theme="@style/VoiceTheme">
@@ -51,6 +58,7 @@
         </activity>
 
         <activity android:name=".SettingsActivity" android:exported="false" />
+        <activity android:name=".LabActivity" android:exported="false" />
         <activity android:name=".ShortcutActivity" android:exported="false" />
         <activity android:name=".UsageActivity" android:exported="false" />
         <activity android:name=".AboutActivity" android:exported="false" />

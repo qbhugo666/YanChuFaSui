@@ -40,7 +40,7 @@ object ContactDialog {
         }
         dialog.findViewById<View>(R.id.btn_contact_done).setOnClickListener { dialog.dismiss() }
 
-        dialog.show()
+        dialog.showPanel()
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         val margin = (32 * activity.resources.displayMetrics.density).toInt()
         val width = (420 * activity.resources.displayMetrics.density).toInt()

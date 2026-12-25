@@ -96,15 +96,52 @@ class SpeechAuditTest {
         assertFalse(json.has("pcm"))
     }
 
+    @Test fun timingEstimatesTheQuietTailOnlyWhenThereIsEnoughEvidence() {
+        val clock = SpeechAudit.EndpointClock()
+        repeat(100) { clock.observe(.01f, 320) }
+        repeat(21) { clock.observe(.0001f, 320) }
+        assertEquals(420L, clock.finish())
+        assertNull(clock.finish())
+        repeat(100) { clock.observe(.01f, 320) }
+        assertNull(clock.finish())
+        repeat(10) { clock.observe(.01f, 320) }
+        repeat(20) { clock.observe(.0001f, 320) }
+        clock.observe(.0001f, 1600)
+        assertNull(clock.finish())
+        repeat(10) { clock.observe(.005f, 320) }
+        clock.reset()
+        repeat(16) { clock.observe(0f, 320) }
+        assertNull(clock.finish())
+    }
+
+    @Test fun endToRouteTimingIsAnEstimateAndDoesNotCountRecognitionTwice() {
+        val capture = SpeechAudit.Capture(asrMs = 50, queuedAtMs = 990, estimatedTailMs = 420, segmentAtMs = 930)
+        val timing = SpeechAudit.Recorder("u1", context, capture, null, "assets", 1000)
+            .json(null).getJSONObject("timing")
+        assertEquals(420, timing.getInt("estimated_tail_ms"))
+        assertEquals(490, timing.getInt("estimated_end_to_route_ms"))
+        assertTrue(recorder().json(null).getJSONObject("timing").isNull("estimated_end_to_route_ms"))
+    }
+
     @Test fun modesSwitchSnapshotAndTimingsAreFactsWithoutChangingGuards() {
         val capture = SpeechAudit.Capture(audioDurationMs = 600, asrMs = 120, reviewWaitMs = 80, queuedAtMs = 940,
-            enhancedAtRecognition = true, modeAtRecognition = "normal", m6Requested = true)
+            enhancedAtRecognition = true, modeAtRecognition = "normal", m6Requested = true,
+            playbackRules = true, primaryRechecked = true, recheckUsed = false)
         val changed = context.copy(mode = "dictation", enhanced = false, liveSnapshot = "b", latestUid = "g1-u2")
         val json = SpeechAudit.Recorder("g1-u1", changed, capture, null, "assets", 1000).json(null)
         assertEquals(60, json.getJSONObject("timing").getInt("main_queue_ms"))
         assertEquals(80, json.getJSONObject("timing").getInt("review_wait_ms"))
         assertEquals("dictation", json.getJSONObject("context").getString("mode"))
         assertEquals("normal", json.getJSONObject("context").getString("recognition_mode"))
+        val review = json.getJSONObject("review")
+        assertTrue(review.getBoolean("playback_rules"))
+        assertTrue(review.getBoolean("primary_rechecked"))
+        assertFalse(review.getBoolean("recheck_used"))
+        val personal = SpeechAudit.Recorder("g1-u1", changed, capture.copy(
+            originalHearing = "仅使用记录可见", referenceUsed = true), null, "assets", 1000).json(null)
+        assertTrue(personal.getJSONObject("review").getBoolean("reference_used"))
+        assertFalse(personal.toString().contains("仅使用记录可见"))
+        assertFalse(recorder().json(null).getJSONObject("review").has("playback_rules"))
         val snap = NumberReviewContext.Snapshot(1, "private_app", listOf("private_target"))
         val token = SpeechAudit.snapshotToken(snap)!!
         assertEquals(64, token.length)

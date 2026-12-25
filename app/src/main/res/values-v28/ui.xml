@@ -1,0 +1,9 @@
+<resources>
+    <!-- Android 9 起，读屏服务可以按标题跳转。版式沿用通用主题。 -->
+    <style name="PanelHeading" parent="PanelHeadingBase">
+        <item name="android:accessibilityHeading">true</item>
+    </style>
+    <style name="AboutTopic" parent="AboutTopicBase">
+        <item name="android:accessibilityHeading">true</item>
+    </style>
+</resources>

@@ -31,7 +31,8 @@ object CommandRouting {
         val labelsVisible: Boolean,
         val lastActionPresent: Boolean,
         val visibleLabelCount: Int? = null,
-        val gridCellCount: Int = 12,
+        val gridCellCount: Int = VoiceGrid.DEFAULT.count,
+        val sliderNumbers: Set<Int> = emptySet(),
     )
 
     /** 路由结论（M2：Matched/NoMatch/Ambiguous/Ignore 不共用 null）
@@ -48,15 +49,24 @@ object CommandRouting {
         }
         data class GridTapCell(val cell: Int, val restored: Boolean = false) : Decision()
         data class GridZoom(val cell: Int) : Decision()
+        data object IgnoreGridNumber : Decision()
+        data class LayoutGrid(val request: VoiceGrid.Request) : Decision()
+        data class AdjustSlider(val number: Int, val increase: Boolean) : Decision()
+        data object IgnoreAdjustment : Decision()
         data class GridLongPress(val cell: Int) : Decision()
         data class TapNumber(val number: Int, val restored: Boolean = false) : Decision()
-        data class LongPressNumber(val number: Int) : Decision()
+        data class LongPressNumber(val number: Int, val restored: Boolean = false) : Decision()
+        data object IgnoreNumber : Decision()
         data class LongPressText(val target: String) : Decision()
         data class TapText(val target: String) : Decision()
         /** recovered=true 表示来自残句恢复（extractLooseRepeat），false=显式重复入口 */
         data class Repeat(val times: Int, val recovered: Boolean = false) : Decision()
         sealed class TextEdit : Decision()
         data class Replace(val find: String, val replacement: String) : TextEdit()
+        data class DeleteCharacters(val count: Int) : TextEdit() {
+            init { require(count in 1..MAX_DELETE_COUNT) }
+        }
+        data object InvalidDeletion : TextEdit()
         data class MoveCursor(val characters: Int) : TextEdit()
         data object IgnoreCursorMove : TextEdit()
 
@@ -87,12 +97,25 @@ object CommandRouting {
     private val cursorMoveRegex = Regex(
         """^(?:把|将)?(光标)?(?:向|往)?([上下左右前后])移(?:动)?(光标)?([0-9０-９零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟萬億廿卅卌点负負+＋－.-]+)?(?:个(?:字符|字)?|格|步|次|字符|字)?(光标)?$"""
     )
-    private val chineseCursorCount = Regex("""[一二两三四五六七八九]|[一二两三四五六七八九]?十[一二三四五六七八九]?""")
+    // 整句带数量和单位才是批量编辑。「删除五个文件」仍是普通听写。
+    private val deleteCount = Regex(
+        """^(?:删除|删掉|删)([0-9０-９零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟萬億廿卅卌点负負+＋－.-]+)(?:个(?:字符|字)?|字符|字|次)$"""
+    )
+    private val chineseCount = Regex("""[一二两三四五六七八九]|[一二两三四五六七八九]?十[一二三四五六七八九]?""")
+    internal const val MAX_DELETE_COUNT = 50
     internal const val MAX_CURSOR_STEPS = 50
+
+    private fun parseEditCount(count: String): Int? = when {
+        count.isEmpty() -> null
+        count.all { it in '0'..'9' || it in '０'..'９' } ->
+            count.map { it.digitToInt() }.joinToString("").toIntOrNull()
+        chineseCount.matches(count) -> DigitParser.parseChineseNumber(count)
+        else -> null
+    }
 
     internal fun planTextEdit(text: String): Decision.TextEdit? {
         val trimmed = text.trim()
-        if (!trimmed.startsWith('把') && "光标" !in trimmed) return null
+        if (!trimmed.startsWith('把') && !trimmed.startsWith('删') && "光标" !in trimmed) return null
         val command = trimmed.filterNot(Char::isWhitespace)
             .trimEnd('，', '。', '！', '？', ',', '.', '!', '?')
         replaceRegex.matchEntire(command)?.let { match ->
@@ -101,24 +124,41 @@ object CommandRouting {
                 return Decision.Replace(find, replacement)
         }
         if (command in TEXT_EDIT_WORDS) return null
+        deleteCount.matchEntire(command)?.let {
+            if (trimmed.endsWith('？') || trimmed.endsWith('?')) return null
+            val count = parseEditCount(it.groupValues[1])
+            if (count == null || count !in 1..MAX_DELETE_COUNT) return Decision.InvalidDeletion
+            return Decision.DeleteCharacters(count)
+        }
         val groups = cursorMoveRegex.matchEntire(command)?.groupValues ?: return null
         if (listOf(groups[1], groups[3], groups[5]).count { it.isNotEmpty() } != 1) return null
         val direction = groups[2].single()
         val count = groups[4]
-        val steps = when {
-            count.isEmpty() -> 1
-            count.all { it in '0'..'9' || it in '０'..'９' } ->
-                count.map { it.digitToInt() }.joinToString("").toIntOrNull()
-            chineseCursorCount.matches(count) -> DigitParser.parseChineseNumber(count)
-            else -> null
-        }
+        val steps = if (count.isEmpty()) 1 else parseEditCount(count)
         if (steps == null || steps !in 1..MAX_CURSOR_STEPS) return Decision.IgnoreCursorMove
         return Decision.MoveCursor(if (direction in "上左前") -steps else steps)
     }
 
     fun extractRepeatCount(text: String): Int? {
-        val m = lastMatch(REPEAT_REGEX, DigitParser.normalizeDigitHomophones(text)) ?: return null
+        // 2026-12-13：「再来」也是日常用语，后面必须说完；「等会再来一趟」不重放点击。
+        // 保留显式「重复」及其同音入口对量词听岔的容忍，避免损失旧语料中的重复操作。
+        val raw = text.trim().trimEnd('。', '.', '！', '!')
+        if (isExplicitTextTap(raw) || raw.startsWith("长按") || raw.startsWith("按住")) return null
+        val phrase = DigitParser.normalizeDigitHomophones(raw)
+        val m = lastMatch(REPEAT_REGEX, phrase) ?: return null
+        // 先看原文，数字纠音会把「请勿」的「勿」变成「五」。
+        val before = raw.take(m.range.first)
+        if (before.any { it in "不别勿" } || before == "想" || before == "要") return null
         val numStr = m.groupValues[1]
+        val spokenCount = m.groups[1]?.let { raw.substring(it.range) }
+        // 「重复四次」在弱声时可能变成「重复狮词」。不能用 shi 的同音字把次数放大到十。
+        if (numStr == "十" && spokenCount != "十") return null
+        if (m.range.last != phrase.lastIndex) {
+            // 保留「重复一切 / 重复四节 / 重复十字」的量词容错，不从问句、解释中截取指令。
+            val suffix = raw.drop(m.range.last + 1)
+            if (m.value.startsWith("再来") || numStr.isEmpty() || spokenCount != numStr || m.value.last() in "次遍" ||
+                suffix.length != 1 || suffix[0] in "吗嘛么呢吧啊？?不的了没") return null
+        }
         if (numStr.isBlank()) return 1
         // 2026-09-29 NEXT_SPEECH_STAGE：阿拉伯次数直取，不走 parseChineseNumber 的前缀重复折叠
         // ——该折叠为「二十二十六」这类汉字起音重复设计，会把「111」折成「1」（任务书点名审计，
@@ -202,33 +242,14 @@ object CommandRouting {
         return DigitParser.parseChineseNumber(digits)?.takeIf { it > 0 }
     }
 
-    // ---------- 网格（从 VoiceService 原样迁出，行为等价） ----------
-
-    private val GRID_TAP_REGEX = Regex("""(?:网格|格子)\s*([0-9零一二两三四五六七八九十百]+)|第\s*([0-9零一二两三四五六七八九十百]+)\s*格""")
-    private val GRID_TAP_CELL_REGEX = Regex("""(?:点击|点)\s*第?\s*([0-9零一二两三四五六七八九十百]+)\s*格?(?!下)""")
-    private val GRID_LONG_PRESS_REGEX = Regex("""(?:长按|按住)\s*第?\s*([0-9零一二两三四五六七八九十百]+)\s*格?""")
+    // 未显示网格时，明确提到格子的口令仍由执行层提示「请先显示网格」。
+    private val GRID_REFERENCE = Regex("""(?:网格|格子)\s*([0-9零一二两三四五六七八九十百]+)|第\s*([0-9零一二两三四五六七八九十百]+)\s*格""")
     private val GRID_BACK_KEYWORDS = listOf("退回", "回退", "取消缩放")
 
-    fun extractGridTapCell(text: String): Int? {
-        val m = lastMatch(GRID_TAP_CELL_REGEX, DigitParser.normalizeDigitHomophones(text)) ?: return null
-        return DigitParser.parseChineseNumber(m.groupValues[1])
-    }
-
-    fun extractGridLongPressNumber(text: String): Int? {
-        val m = lastMatch(GRID_LONG_PRESS_REGEX, DigitParser.normalizeDigitHomophones(text)) ?: return null
-        return DigitParser.parseChineseNumber(m.groupValues[1])
-    }
-
-    fun extractGridNumber(text: String, loose: Boolean, matcher: CommandMatcher): Int? {
-        // 撤销类命令（不含数字）优先走命令匹配，双保险排除
+    private fun gridReference(text: String): Int? {
         if (GRID_BACK_KEYWORDS.any { text.contains(it) }) return null
-        val norm = DigitParser.normalizeDigitHomophones(text)
-        val m = lastMatch(GRID_TAP_REGEX, norm)
-        if (m != null) {
-            val numStr = m.groupValues[1].ifBlank { m.groupValues[2] }
-            return DigitParser.parseChineseNumber(numStr)
-        }
-        return GridNumberRouting.extractLooseNumber(text, loose, matcher)
+        val match = lastMatch(GRID_REFERENCE, DigitParser.normalizeDigitHomophones(text)) ?: return null
+        return DigitParser.parseChineseNumber(match.groupValues[1].ifBlank { match.groupValues[2] })
     }
 
     // ---------- 编号点击 / 长按 / 文字点击（从 VoiceService 原样迁出，行为等价） ----------
@@ -272,7 +293,7 @@ object CommandRouting {
     fun extractBareNumber(text: String): Int? {
         val t = DigitParser.normalizeDigitHomophones(text.trim())
         if (!BARE_NUMBER_REGEX.matches(t)) return null
-        return DigitParser.parseChineseNumber(t)
+        return DigitParser.parseBareNumber(t)
     }
 
     /** 编号模式下的宽松数字音节集（「四是」=40 这类；只在编号显示时兜底） */
@@ -295,7 +316,7 @@ object CommandRouting {
         val t = text.trim()
         if (t.length !in 1..3) return null
         if (t.any { it !in LOOSE_DIGIT_SYLLABLES }) return null
-        return DigitParser.parseChineseNumber(DigitParser.normalizeDigitHomophones(t))
+        return DigitParser.parseBareNumber(DigitParser.normalizeDigitHomophones(t))
     }
 
     fun extractLongPressNumber(text: String): Int? {
@@ -311,6 +332,18 @@ object CommandRouting {
 
     fun isExplicitTextTap(text: String): Boolean = TEXT_TAP_REGEX.matches(text.trim())
 
+    // 只用于查找屏幕文字。两次相同呼叫挤进一个识别结果，仍然只派发一次。
+    // 保留完整名称优先权，不拆「QQ」或普通句子，也不把结果交回口令解析器。
+    internal fun repeatedName(text: String): String? {
+        if (text.length !in 4..21) return null
+        val half = text.length / 2
+        if (text.length % 2 != 0 && text[half] !in "，,、") return null
+        if (!text.regionMatches(0, text, text.length - half, half)) return null
+        val phrase = text.take(half)
+        val name = TEXT_TAP_REGEX.matchEntire(phrase)?.groupValues?.get(1) ?: phrase
+        return name.takeIf { it.length in 2..8 && it.any(Char::isLetter) && it.all(Char::isLetterOrDigit) }
+    }
+
     fun extractTextToTap(text: String): String? {
         val trimmed = text.trim()
         val m = TEXT_TAP_REGEX.find(trimmed)
@@ -318,7 +351,7 @@ object CommandRouting {
             val t = m.groupValues[1].trim()
             return t.ifEmpty { null }
         }
-        return if (trimmed.length in 2..8) trimmed else null
+        return if (trimmed.length in 2..8 || repeatedName(trimmed) != null) trimmed else null
     }
 
     // ---------- 模式路由计划（2026-09-29 收尾项3：长按待命 + 听写内容，纯分类） ----------
@@ -383,10 +416,10 @@ object CommandRouting {
     // 停止/中止/替换/被新命令中止如实写已派发计数。结果经 UsageLog.updateOutcome 按发起句
     // uid 写回原条目，迟到事件不 append 新条、不串到后来的句子。
     object RepeatOutcomeText {
-        fun started(times: Int) = "→ 重复 $times 次 · 已开始"
-        fun completed(times: Int) = "→ 重复 $times 次 · 已全部派发"
-        fun stoppedAt(done: Int, times: Int) = "→ 重复已停止（第 ${done + 1} 次动作失败，已派发 $done/$times）"
-        fun cancelled(done: Int, times: Int, reason: String) = "→ 重复中止（$reason，已派发 $done/$times）"
+        fun started(times: Int) = "→ 重复 $times 次（已开始）"
+        fun completed(times: Int) = "→ 重复 $times 次（已全部派发）"
+        fun stoppedAt(done: Int, times: Int) = "→ 第 ${done + 1} 次重复失败（已派发 $done/$times）"
+        fun cancelled(done: Int, times: Int, reason: String) = "→ 因${reason}停止重复（已派发 $done/$times）"
         fun replaced(done: Int, times: Int) = "→ 重复被新请求替换（已派发 $done/$times）"
         /** 用户发出新的可执行命令：旧重复剩余次数作废（防旧点击在新页面继续执行） */
         fun supersededByCommand(done: Int, times: Int) = "→ 重复被新命令中止（已派发 $done/$times）"
@@ -467,7 +500,7 @@ object CommandRouting {
                 terminal = true
                 host.recordOutcome(uid, RepeatOutcomeText.stoppedAt(executed, times))
                 // 迟到的失败不覆盖新句的胶囊/主页提示（2026-09-30 收尾轮用户点名）
-                if (!late()) host.showBar("⚠️ 重复已停止：上一动作未成功执行")
+                if (!late()) host.showBar("操作失败\n已停止重复")
                 return false
             }
             executed++
@@ -501,39 +534,69 @@ object CommandRouting {
         // 此处即生产唯一判定入口（此前是镜像注释维系，现已是同一次调用）。
         planTextEdit(text)?.let { return it }
 
+        // 完整内置口令先于宽松数字和长按文字，避免「器」被当作 7、「按住不动」去找“不动”。
+        // 个人绑定继续沿用旧的参数优先级，不改写点击编号、重复等显式指令。
+        val literal = matcher.literal(text)
+        if (literal != null && !matcher.isCustomMatch(literal)) return Decision.DispatchCommand(literal)
+        val layout = VoiceGrid.parse(text, ctx.gridShowing)
+        val adjust = SliderControl.plan(text, ctx)
+        if (layout != null || adjust != null) {
+            if (literal != null) return Decision.DispatchCommand(literal)
+            if (layout != null) return Decision.LayoutGrid(layout)
+            return requireNotNull(adjust)
+        }
+
         val explicitRepeat = extractRepeatCount(text)
         val repeatTimes = explicitRepeat
             ?: extractLooseRepeat(text, ctx.labelsVisible, ctx.gridShowing, ctx.lastActionPresent)
         if (repeatTimes != null) return Decision.Repeat(repeatTimes, recovered = explicitRepeat == null)
+        // 未通过的重复语句不可再按隐藏在其中的编号或近音命令执行。
+        if (literal == null && REPEAT_REGEX.containsMatchIn(text) && !isExplicitTextTap(text) &&
+            !text.startsWith("长按") && !text.startsWith("按住")) return Decision.IgnoreNumber
 
-        val gridLP = if (ctx.gridShowing) extractGridLongPressNumber(text) else null
-        val gridTap = if (gridLP == null && ctx.gridShowing) extractGridTapCell(text) else null
-        val gridNum = if (gridLP == null && gridTap == null) extractGridNumber(text, ctx.gridShowing, matcher) else null
-        if (gridLP != null) return Decision.GridLongPress(gridLP)
-        if (gridTap != null) {
-            val resolved = resolveTapNumber(text, gridTap, ctx.gridCellCount)
-            if (resolved.ambiguous) return Decision.Ambiguous(
-                listOf("点击${resolved.original}", "点击${resolved.number}"), resolved.original, resolved.number, ctx.gridCellCount)
-            return Decision.GridTapCell(resolved.number, resolved.restored)
+        // 两套数字互斥。网格未得到有效指令时，不能按隐藏的页面编号操作。
+        if (ctx.gridShowing) {
+            GridNumberRouting.plan(text, ctx.gridCellCount, matcher)?.let { return it }
+        } else {
+            if (literal == null && SpokenNumber.embeddedOrdinal(text)) {
+                extractLongPressText(text)?.let { return Decision.LongPressText(it) }
+                if (isExplicitTextTap(text)) extractTextToTap(text)?.let { return Decision.TapText(it) }
+                return Decision.IgnoreNumber
+            }
+            gridReference(text)?.let { return Decision.GridZoom(it) }
+            if (literal == null) SpokenNumber.plan(text, ctx)?.let { return it }
+            // 「长按第二个」里的「第」属于长按参数，不能被编号点击抢走。
+            if (text.startsWith("长按") || text.startsWith("按住")) {
+                extractLongPressNumber(text)?.let { return Decision.LongPressNumber(it) }
+            }
+            val tapNum = extractTapNumber(text)
+                ?: if (ctx.labelsVisible) extractBareNumber(text) ?: extractBareNumberLoose(text) else null
+            if (tapNum != null) {
+                if (literal == null && SpokenNumber.embeddedTap(text)) return Decision.IgnoreNumber
+                // 「调低七」丢首字时可能只听到「第七」。滑块上点中间会跳值，须明确说点击。
+                if (text.startsWith("第") && tapNum in ctx.sliderNumbers) return Decision.IgnoreAdjustment
+                val count = if (ctx.labelsVisible) ctx.visibleLabelCount else null
+                val resolved = resolveTapNumber(text, tapNum, count)
+                if (resolved.ambiguous) return Decision.Ambiguous(
+                    listOf("点击${resolved.original}", "点击${resolved.number}"), resolved.original, resolved.number, count)
+                return Decision.TapNumber(resolved.number, resolved.restored)
+            }
+            extractLongPressNumber(text)?.let { return Decision.LongPressNumber(it) }
         }
-        if (gridNum != null) return Decision.GridZoom(gridNum)
 
-        val tapNum = extractTapNumber(text)
-            ?: if (ctx.labelsVisible) extractBareNumber(text) ?: extractBareNumberLoose(text) else null
-        if (tapNum != null) {
-            val count = if (ctx.labelsVisible) ctx.visibleLabelCount else null
-            val resolved = resolveTapNumber(text, tapNum, count)
-            if (resolved.ambiguous) return Decision.Ambiguous(
-                listOf("点击${resolved.original}", "点击${resolved.number}"), resolved.original, resolved.number, count)
-            return Decision.TapNumber(resolved.number, resolved.restored)
-        }
-
-        extractLongPressNumber(text)?.let { return Decision.LongPressNumber(it) }
         extractLongPressText(text)?.let { return Decision.LongPressText(it) }
 
         val strict = matcher.matchStrictDetailed(text)
         if (strict.ambiguous) return Decision.Ambiguous(strict.tiedWords)
-        strict.match?.let { return Decision.DispatchCommand(it) }
+        strict.match?.let { match ->
+            // 仅保护被「点击…」包含的编辑词，避免「点击删除」直接删字。
+            // 整句命令、个人绑定和原来的导航、编号等控制指令保持原顺序。
+            if (match.group == "text_edit" && match.method == "contains" &&
+                !matcher.isCustomMatch(match) && text.trimStart().startsWith("点击")) {
+                extractTextToTap(text)?.let { return Decision.TapText(it) }
+            }
+            return Decision.DispatchCommand(match)
+        }
 
         // 文字点击目标提取（产品路径：tapText 失败才继续模糊兜底——runner 只给首选目标）
         extractTextToTap(text)?.let { return Decision.TapText(it) }

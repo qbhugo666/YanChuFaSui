@@ -6,6 +6,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ColorFilter
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -41,12 +43,8 @@ class LogoCircleView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
 
-    private val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF246BFE.toInt()
-        style = Paint.Style.FILL
-    }
-    private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val glyph: Bitmap = BitmapFactory.decodeResource(resources, R.drawable.ic_logo_glyph_white)
+    // 三个位置共享同一轮廓和比例，不在品牌图形外再套一层凹槽。
+    private var stamp: Bitmap? = null
 
     // 水波涟漪：Drawable 挂在父容器 overlay 上（null=静止）；animator 只负责推进相位并驱动重绘
     private var rippleDrawable: WaitingRippleDrawable? = null
@@ -54,7 +52,7 @@ class LogoCircleView @JvmOverloads constructor(
 
     /** 启动等待水波：两圈相位错开的涟漪循环荡开（已在跑则忽略） */
     fun startWaitingRipple() {
-        if (rippleAnimator?.isRunning == true) return
+        if (rippleAnimator?.isRunning == true || !motionEnabled()) return
         val parent = parent as? ViewGroup ?: return
         val host = WaitingRippleDrawable(this, parent)
         rippleDrawable = host
@@ -70,7 +68,8 @@ class LogoCircleView @JvmOverloads constructor(
                 parent.invalidate()
             }
             start()
-        }    }
+        }
+    }
 
     /** 停水波（会话建立/离开启动链） */
     fun stopWaitingRipple() {
@@ -82,19 +81,40 @@ class LogoCircleView @JvmOverloads constructor(
         rippleDrawable = null
     }
 
-    override fun onDraw(canvas: Canvas) {
-        val d = minOf(width, height).toFloat()
-        val cx = width / 2f
-        val cy = height / 2f
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w <= 0 || h <= 0) return
+        val d = minOf(w, h).toFloat()
+        val cx = w / 2f
+        val cy = h / 2f
+        val diameter = d * .8f
+        val about = id == R.id.about_logo
+        // 光影只在尺寸改变时生成一次，按住、等待和切换状态时直接复用。
+        val image = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(image)
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        ink.color = 0xFF246BFE.toInt()
+        ink.setShadowLayer(d * .049f, 0f, d * .026f, if (about) 0x21073588 else 0x41073588)
+        canvas.drawCircle(cx, cy, diameter / 2f, ink)
+        ink.clearShadowLayer()
 
-        // 品牌蓝正圆（直径=视图较短边）
-        canvas.drawCircle(cx, cy, d / 2f, circlePaint)
-
-        // 设计图原样图形：宽 56.7%D，等比缩放，居中
-        val gw = d * 0.567f
+        val glyph = BitmapFactory.decodeResource(resources, R.drawable.ic_logo_glyph_white)
+        val gw = diameter * .567f
         val gh = gw * glyph.height / glyph.width
-        val rect = RectF(cx - gw / 2f, cy - gh / 2f, cx + gw / 2f, cy + gh / 2f)
-        canvas.drawBitmap(glyph, null, rect, glyphPaint)
+        val bounds = RectF(cx - gw / 2, cy - gh / 2, cx + gw / 2, cy + gh / 2)
+        // 白色图形本身留下极浅的下沿，不改变原图的轮廓和颜色。
+        ink.colorFilter = PorterDuffColorFilter(if (about) 0x33052675 else 0x58052675, PorterDuff.Mode.SRC_IN)
+        canvas.save()
+        canvas.translate(0f, d * .008f)
+        canvas.drawBitmap(glyph, null, bounds, ink)
+        canvas.restore()
+        ink.colorFilter = null
+        canvas.drawBitmap(glyph, null, bounds, ink)
+        stamp = image
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        stamp?.let { canvas.drawBitmap(it, 0f, 0f, null) }
     }
 
     override fun onDetachedFromWindow() {
@@ -121,23 +141,20 @@ private class WaitingRippleDrawable(
     private val boundsScratch = Rect()
 
     /** logo 圆心（父容器坐标）与直径。每次绘制现算，宿主布局变化自动跟随 */
-    private fun geometry(): Triple<Float, Float, Float> {
-        val d = logo.width.toFloat()
-        return Triple(logo.x + d / 2f, logo.y + logo.height / 2f, d)
-    }
-
     override fun draw(canvas: Canvas) {
         // overlay 要求 Drawable 有合法 bounds 才会触发宿主重绘；跟随父卡片尺寸
         if (bounds.width() != host.width || bounds.height() != host.height) {
             boundsScratch.set(0, 0, host.width, host.height)
             bounds = boundsScratch
         }
-        val (cx, cy, d) = geometry()
-        val base = d / 2f
-        val reach = d * 0.4f
+        val d = logo.width.toFloat()
+        val cx = logo.x + d / 2f
+        val cy = logo.y + logo.height / 2f
+        val base = d * .4f
+        val reach = d * .28f
         // 水波：两圈相位错开（半周期差），从圆边向外荡、线宽随扩散变细、渐隐。
-        // reach=0.4d：最大半径 0.9d 恰在英雄卡内缘消失（圆中心距卡边约 0.9d），不越卡片
-        for (p in floatArrayOf(phase, (phase + 0.5f) % 1f)) {
+        for (wave in 0..1) {
+            val p = (phase + wave * 0.5f) % 1f
             val alpha = ((1f - p) * 130).toInt()
             if (alpha <= 0) continue
             paint.alpha = alpha

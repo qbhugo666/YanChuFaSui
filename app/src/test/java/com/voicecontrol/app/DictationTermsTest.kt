@@ -18,6 +18,13 @@ class DictationTermsTest {
         assertEquals("GLM-5.3 和 Wi-Fi密码", terms.correct("g l m5.3 和 wifi 密码"))
     }
 
+    @Test fun fixesOnlyTheMisspelledWordAndRespectsPersonalSpellings() {
+        assertEquals("炎症", terms.correct("严症"))
+        assertEquals("炎症很严重，要严肃对待。", terms.correct("严症很严重，要严肃对待。"))
+        assertEquals("严症", terms.correct("严症", listOf("严症")))
+        assertEquals("严重、严正、验证、炎症和天空", terms.correct("严重、严正、验证、炎症和天空"))
+    }
+
     @Test
     fun prefersLongerAliasAndHandlesMoreThanOneOccurrence() {
         assertEquals(

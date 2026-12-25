@@ -47,7 +47,52 @@ internal object SpeechAudit {
         val queuedAtMs: Long? = null,
         val enhancedAtRecognition: Boolean? = null,
         val modeAtRecognition: String? = null,
+        val estimatedTailMs: Long? = null,
+        val segmentAtMs: Long? = null,
+        val playbackRules: Boolean? = null,
+        val primaryRechecked: Boolean? = null,
+        val recheckUsed: Boolean? = null,
+        // 仅用于填回本句的「机器听到」，诊断 JSON 不再复制一份原文。
+        val originalHearing: String? = null,
+        val referenceUsed: Boolean = false,
     )
+
+    /** 只用于耗时诊断。保留最近 1.6 秒的音量值，不存原音，不决定是否切句。 */
+    class EndpointClock {
+        private val levels = FloatArray(80)
+        private var size = 0
+        private var next = 0
+
+        fun reset() { size = 0; next = 0 }
+
+        fun observe(rms: Float, samples: Int) {
+            if (samples != SoftSpeech.SLICE || !rms.isFinite()) {
+                reset()
+                return
+            }
+            levels[next] = rms
+            next = (next + 1) % levels.size
+            size = minOf(size + 1, levels.size)
+        }
+
+        /** 只在出句时倒查最后一段明显声音。底噪太近、持续有声或换模式时留空。 */
+        fun finish(): Long? {
+            val count = size
+            val end = next
+            reset()
+            if (count < 7) return null
+            fun back(i: Int) = levels[(end + levels.size - i - 1) % levels.size]
+            var peak = 0f
+            for (i in 0 until count) peak = maxOf(peak, back(i))
+            val floor = maxOf(back(0), back(1), back(2), back(3))
+            if (peak <= floor * 6) return null
+            val threshold = maxOf(peak * .025f, floor * 3)
+            for (i in 0 until count) {
+                if (back(i) > threshold) return if (i >= 6) i * 20L else null
+            }
+            return null
+        }
+    }
 
     data class Context(
         val mode: String, val enhanced: Boolean, val m6Enabled: Boolean,
@@ -66,13 +111,18 @@ internal object SpeechAudit {
                 is CommandRouting.Decision.GridTapCell -> Route("tap_grid", plan.cell)
                 is CommandRouting.Decision.GridLongPress -> Route("long_press_grid", plan.cell)
                 is CommandRouting.Decision.GridZoom -> Route("zoom_grid", plan.cell)
+                is CommandRouting.Decision.LayoutGrid -> Route("layout_grid")
+                is CommandRouting.Decision.AdjustSlider -> Route(if (plan.increase) "slider_up" else "slider_down", plan.number)
                 is CommandRouting.Decision.LongPressNumber -> Route("long_press_number", plan.number)
                 is CommandRouting.Decision.LongPressText -> Route("long_press_text")
                 is CommandRouting.Decision.TapText -> Route("tap_text")
                 is CommandRouting.Decision.Repeat -> Route("repeat", plan.times)
                 is CommandRouting.Decision.Replace -> Route("replace_text")
                 is CommandRouting.Decision.MoveCursor -> Route("move_cursor", plan.characters)
-                CommandRouting.Decision.IgnoreCursorMove -> Route("no_action")
+                is CommandRouting.Decision.DeleteCharacters -> Route("delete_chars", plan.count)
+                CommandRouting.Decision.InvalidDeletion,
+                CommandRouting.Decision.IgnoreCursorMove, CommandRouting.Decision.IgnoreGridNumber,
+                CommandRouting.Decision.IgnoreNumber, CommandRouting.Decision.IgnoreAdjustment -> Route("no_action")
                 is CommandRouting.Decision.Ambiguous -> Route("ambiguous")
                 is CommandRouting.Decision.NoMatch -> Route("no_action")
             }
@@ -115,6 +165,10 @@ internal object SpeechAudit {
             .put("number_pair", head(decision?.numPairTop)).put("cursor", head(decision?.cursorTop))
         private val timing = JSONObject().put("audio_ms", capture.audioDurationMs ?: JSONObject.NULL)
             .put("asr_ms", capture.asrMs ?: JSONObject.NULL)
+            .put("estimated_tail_ms", capture.estimatedTailMs ?: JSONObject.NULL)
+            .put("estimated_end_to_route_ms", capture.estimatedTailMs?.let { tail ->
+                capture.segmentAtMs?.let { tail + (nowMs - it).coerceAtLeast(0) }
+            } ?: JSONObject.NULL)
             .put("review_wait_ms", capture.reviewWaitMs ?: JSONObject.NULL)
             .put("main_queue_ms", capture.queuedAtMs?.let { (nowMs - it).coerceAtLeast(0) } ?: JSONObject.NULL)
             .put("encoder_ms", decision?.encoderMs ?: JSONObject.NULL)
@@ -183,6 +237,10 @@ internal object SpeechAudit {
                 .put("recognition_mode", capture.modeAtRecognition ?: JSONObject.NULL)
                 .put("enhanced_at_recognition", capture.enhancedAtRecognition ?: JSONObject.NULL))
             .put("review", JSONObject().put("volume_requested", capture.volumeRequested)
+                .putOpt("playback_rules", capture.playbackRules)
+                .putOpt("primary_rechecked", capture.primaryRechecked)
+                .putOpt("recheck_used", capture.recheckUsed)
+                .putOpt("reference_used", true.takeIf { capture.referenceUsed })
                 .put("m6_requested", capture.m6Requested).put("fallback", fallback ?: JSONObject.NULL)
                 .put("volume", volume).put("heads", heads).put("disposition", disposition ?: JSONObject.NULL))
             .put("timing", timing).put("plan", plan?.json() ?: JSONObject.NULL)

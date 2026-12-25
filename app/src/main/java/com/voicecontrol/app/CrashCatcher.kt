@@ -60,10 +60,7 @@ object CrashCatcher {
             w.println("崩溃时间：${df.format(Date())}")
             w.println("线程：${thread.name}")
             w.println("机型：${Build.MANUFACTURER} ${Build.MODEL}  Android ${Build.VERSION.RELEASE}")
-            runCatching {
-                val info = context.packageManager.getPackageInfo(context.packageName, 0)
-                w.println("版本：v${info.versionName} (${info.longVersionCode})")
-            }
+            runCatching { w.println(versionLine(context)) }
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
             val mem = ActivityManager.MemoryInfo()
             am.getMemoryInfo(mem)
@@ -87,6 +84,14 @@ object CrashCatcher {
         return files.joinToString("\n\n") { f ->
             "---- ${f.name} ----\n" + runCatching { f.readText() }.getOrDefault("(读取失败)")
         }
+    }
+
+    /** 崩溃记录和反馈导出共用，Android 7、8 只能读取旧版版本号。 */
+    internal fun versionLine(context: Context): String {
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        @Suppress("DEPRECATION")
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
+        return "版本：v${info.versionName} ($code)"
     }
 
     /** 内存画像一行（导出/崩溃记录通用） */

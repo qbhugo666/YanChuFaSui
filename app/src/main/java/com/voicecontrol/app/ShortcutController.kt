@@ -52,6 +52,17 @@ internal class ShortcutController(private val service: VoiceControlService) {
     private val returns = InferredReturn()
     private var spokenBackAt = -1L
     private var windowRetry: Runnable? = null
+    // Some launchers publish the new activity after the event window has disappeared.
+    // During native recording only, check the active root's package without scanning its tree.
+    private val checkForeground = object : Runnable {
+        override fun run() {
+            if (!recording) return
+            if (unlocked()) {
+                targets.changedActiveApp(navigation.owner)?.let { observeWindow(it, SystemClock.uptimeMillis()) }
+            }
+            handler.postDelayed(this, 500)
+        }
+    }
     private val commitReturn = Runnable { flushReturn() }
     private var continuousPrecision = false
     private var spokenRelay = false
@@ -166,9 +177,9 @@ internal class ShortcutController(private val service: VoiceControlService) {
         if (phase == RecorderPhase.RELAYING && c in setOf(RecorderControl.FINISH, RecorderControl.PAUSE, RecorderControl.CANCEL)) {
             if (afterRelay != RecorderControl.FINISH) afterRelay = c
             return when (afterRelay) {
-                RecorderControl.FINISH -> "这一笔结束后完成录制"
-                RecorderControl.PAUSE -> "这一笔结束后暂停"
-                else -> "这一笔结束后回到常规录制"
+                RecorderControl.FINISH -> "本步后完成"
+                RecorderControl.PAUSE -> "本步后暂停"
+                else -> "本步后回到常规"
             }
         }
         when (c) {
@@ -208,12 +219,12 @@ internal class ShortcutController(private val service: VoiceControlService) {
             RecorderControl.PRECISION -> if (recording && unlocked() && !dragPending) {
                 panelChecks.flush()
                 events.flush()
-                if ((demo?.steps?.size ?: 0) >= VoiceShortcut.LIMIT) return "步骤已满，请完成录制"
+                if ((demo?.steps?.size ?: 0) >= VoiceShortcut.LIMIT) return FeedbackText.RECORDING_FULL
                 flushReturn()
                 clearNavigation()
                 applyCheckpoint()
                 continuousPrecision = true
-                if (!armPrecision()) return "无法开启精准手势，已回到常规录制"
+                if (!armPrecision()) return "精准录制不可用\n已恢复常规录制"
             }
             RecorderControl.CANCEL -> when (phase) {
                 RecorderPhase.READY -> finishDemo(true)
@@ -223,11 +234,11 @@ internal class ShortcutController(private val service: VoiceControlService) {
             RecorderControl.FINISH -> finishDemo(true)
         }
         return when (phase) {
-            RecorderPhase.PAUSED -> "录制已暂停"
-            RecorderPhase.ARMED, RecorderPhase.CAPTURING -> "精准录制中，说「常规录制」可切回"
-            RecorderPhase.RELAYING -> "正在执行手势"
-            RecorderPhase.IDLE -> "请检查录好的步骤"
-            RecorderPhase.READY -> "先到目标页面，再开始录制"
+            RecorderPhase.PAUSED -> "已暂停"
+            RecorderPhase.ARMED, RecorderPhase.CAPTURING -> "精准录制"
+            RecorderPhase.RELAYING -> "执行手势"
+            RecorderPhase.IDLE -> "请检查步骤"
+            RecorderPhase.READY -> "到目标页后开始"
             RecorderPhase.NATIVE -> "正在录制"
         }
     }
@@ -240,8 +251,11 @@ internal class ShortcutController(private val service: VoiceControlService) {
         val entry = runCatching {
             service.getSystemService(LauncherApps::class.java).getActivityList(pkg, android.os.Process.myUserHandle())
                 .firstOrNull { it.componentName.packageName == pkg }
-        }.getOrNull() ?: return null
-        return ShortcutStep.OpenApp(entry.componentName.flattenToString(), entry.label.toString()).also { launchEntries.put(pkg, it) }
+        }.getOrNull()
+        val component = entry?.componentName ?: service.packageManager.getLaunchIntentForPackage(pkg)?.component ?: return null
+        val name = entry?.label ?: runCatching { service.packageManager.getActivityInfo(component, 0)
+            .loadLabel(service.packageManager) }.getOrNull() ?: pkg
+        return ShortcutStep.OpenApp(component.flattenToString(), name.toString()).also { launchEntries.put(pkg, it) }
     }
 
     private fun rememberStart(entry: ShortcutStep.OpenApp?) {
@@ -251,6 +265,7 @@ internal class ShortcutController(private val service: VoiceControlService) {
     }
 
     private fun clearNavigation() {
+        handler.removeCallbacks(checkForeground)
         navigation.reset()
         returns.reset()
         spokenBackAt = -1L
@@ -263,6 +278,7 @@ internal class ShortcutController(private val service: VoiceControlService) {
         clearNavigation()
         homePackage = resolveHomePackage()
         recordingFloor = demo?.steps?.size ?: 0
+        handler.postDelayed(checkForeground, 500)
         val front = targets.foreground() ?: return
         navigation.enter(front.owner, front.screen, origin(front.owner), false, SystemClock.uptimeMillis())
         rememberStart(launchEntry(front.owner))
@@ -299,8 +315,13 @@ internal class ShortcutController(private val service: VoiceControlService) {
         val from = navigation.owner
         val isOrigin = origin(front.owner)
         val entry = if (from != front.owner && !isOrigin) launchEntry(front.owner) else null
-        val change = navigation.enter(front.owner, front.screen, isOrigin, entry != null, time)
+        val change = navigation.enter(front.owner, front.screen, isOrigin, entry != null, time, front.owner == homePackage)
         if (change.opened && entry != null) opened(entry, from)
+        else if (change.home) {
+            events.flush()
+            flushReturn()
+            append(ShortcutStep.System(ShortcutStep.SystemAction.HOME))
+        }
         else if (from != front.owner) {
             flushReturn()
             rememberStart(entry)
@@ -329,7 +350,7 @@ internal class ShortcutController(private val service: VoiceControlService) {
         // A banner or shade must not make the previous app step wait for a transient system window.
         if (e.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED && android.os.Build.VERSION.SDK_INT >= 28 &&
             e.windowChanges and (AccessibilityEvent.WINDOWS_CHANGE_ACTIVE or AccessibilityEvent.WINDOWS_CHANGE_FOCUSED) != 0) {
-            targets.foreground(e.windowId)?.takeIf { it.owner != navigation.owner &&
+            targets.foreground()?.takeIf { it.owner != navigation.owner &&
                 !SystemPanelLayout.systemOwner(it.owner) }?.let { observeWindow(it, e.eventTime) }
         }
         if (system) return
@@ -366,6 +387,7 @@ internal class ShortcutController(private val service: VoiceControlService) {
         val step = demo?.steps?.lastOrNull() ?: return
         val launch = step.action() as? ShortcutStep.OpenApp
         if (launch != null && launch.component.substringBefore('/') != p.owner) return
+        if ((step.action() as? ShortcutStep.System)?.action == ShortcutStep.SystemAction.HOME && p.owner != homePackage) return
         if (SystemClock.uptimeMillis()-lastStepAt !in 0..2500) return
         if ((step.action() as? ShortcutStep.Captured)?.data?.target?.page == p) return
         pendingPage = p
@@ -420,7 +442,7 @@ internal class ShortcutController(private val service: VoiceControlService) {
         val next = precisionAfterStroke(continuousPrecision, afterRelay, demo?.steps?.size ?: 0)
         afterRelay = null
         when (next) {
-            RecorderControl.PRECISION -> if (!armPrecision()) VoiceControlService.updateBar("已回到常规录制")
+            RecorderControl.PRECISION -> if (!armPrecision()) VoiceControlService.updateBar("常规录制")
             RecorderControl.PAUSE, RecorderControl.FINISH -> control(next)
             else -> leavePrecision()
         }
@@ -480,6 +502,7 @@ internal class ShortcutController(private val service: VoiceControlService) {
         events.flush()
         val time = SystemClock.uptimeMillis()
         val back = action == ShortcutStep.SystemAction.BACK
+        if (action == ShortcutStep.SystemAction.HOME) homePackage?.let { navigation.launched(it, time) }
         val record = !back || returns.acceptClick(time, backStep().owner)
         flushReturn()
         navigation.acted(navigation.owner, time, back)
@@ -564,7 +587,7 @@ internal class ShortcutController(private val service: VoiceControlService) {
         if (!acceptsVoiceSteps) return
         if (spokenRelay) { spokenRelayStep = step; return }
         if (s.steps.size >= VoiceShortcut.LIMIT) {
-            VoiceControlService.updateBar("步骤已满，请完成录制")
+            VoiceControlService.updateBar(FeedbackText.RECORDING_FULL)
             return
         }
         val updated = s.copy(steps = s.steps + step)
@@ -603,23 +626,23 @@ internal class ShortcutController(private val service: VoiceControlService) {
 
     fun markDrag(end: Boolean): String {
         val s = demo ?: return "请先开始示范"
-        if (!recording || dragPending) return "请先回到录制"
-        val point = service.shortcutGridPoint() ?: return "请先显示网格，用数字选好位置"
-        val target = targets.at(point.first, point.second) ?: return "这个位置暂时不能录制"
+        if (!recording || dragPending) return "请先继续录制"
+        val point = service.shortcutGridPoint() ?: return "请用网格定位"
+        val target = targets.at(point.first, point.second) ?: return "此处无法录制"
         if (!end) {
             startPoint = point
             startTarget = target
             startWindow = service.shortcutWindowAt(point.first, point.second)?.id
             VoiceControlService.showGrid()
-            return "起点已记住，用网格选终点，再说「拖动终点」"
+            return "已记录起点\n请选择拖动终点"
         }
         val start = startPoint ?: return "请先说「拖动起点」"
-        val original = startTarget ?: return "请重新选起点"
+        val original = startTarget ?: return "请重新选择拖动起点"
         val current = targets.at(start.first, start.second)
         if (current == null || !original.sameControl(current) || !original.labelsAgree(current) ||
-            service.shortcutWindowAt(start.first, start.second)?.id != startWindow || !unlocked()) return "页面已变化，请重新选起点"
+            service.shortcutWindowAt(start.first, start.second)?.id != startWindow || !unlocked()) return "请重新选择拖动起点"
         events.flush()
-        if (s.steps.size >= VoiceShortcut.LIMIT) return "步骤已满，请完成录制"
+        if (s.steps.size >= VoiceShortcut.LIMIT) return FeedbackText.RECORDING_FULL
         startPoint = null
         startTarget = null
         VoiceControlService.hideGrid()
@@ -647,13 +670,13 @@ internal class ShortcutController(private val service: VoiceControlService) {
         return if (accepted) "正在示范手势" else "手势未执行"
     }
 
-    fun dispatchSpoken(gesture: GestureDescription): Boolean {
+    fun dispatchSpoken(gesture: GestureDescription, callback: AccessibilityService.GestureResultCallback? = null): Boolean {
         if (phase == RecorderPhase.CAPTURING || phase == RecorderPhase.RELAYING) return false
         if (phase == RecorderPhase.ARMED) {
             spokenRelay = true
             return proxy.spoken(gesture).also { if (!it) spokenRelay = false }
         }
-        return runCatching { service.dispatchGesture(gesture, null, null) }.getOrDefault(false)
+        return runCatching { service.dispatchGesture(gesture, callback, handler) }.getOrDefault(false)
     }
 
     fun stop() {
@@ -742,10 +765,11 @@ internal class ShortcutController(private val service: VoiceControlService) {
 
     fun play(s: VoiceShortcut, alive: () -> Boolean, allowAction: () -> Boolean, delayForSlot: () -> Long): String {
         stop()
-        if (delayForSlot() > 0) return "刚刚操作较多，请稍后再说"
+        if (delayForSlot() > 0) return "请稍后再试"
         val launchFirst = s.needsInitialLaunch(currentOwner())
         if (!unlocked() || !alive() || (launchFirst && (!allowAction() || !launch(s)))) return "无法启动「${s.app}」"
         if (s.steps.isEmpty()) return "已打开「${s.app}」"
+        val navigator by lazy { LabNavigator(service) }
         val token = generation
         var index = 0
         var waitPage: StepPage? = null
@@ -761,7 +785,7 @@ internal class ShortcutController(private val service: VoiceControlService) {
                 waitPage?.let { page ->
                     val ready = if (targets.visible(page)) 0 to 0 else null
                     when (gate.observe(ready,SystemClock.elapsedRealtime())) {
-                        ShortcutStepGate.Decision.TIMEOUT -> { finish("已停在第 ${index} 步，目标页面尚未出现"); return }
+                        ShortcutStepGate.Decision.TIMEOUT -> { finish("第 ${index} 步等候超时"); return }
                         ShortcutStepGate.Decision.READY -> { waitPage = null; gate = ShortcutStepGate(SystemClock.elapsedRealtime()) }
                         else -> { handler.postDelayed(this,250); return }
                     }
@@ -776,18 +800,31 @@ internal class ShortcutController(private val service: VoiceControlService) {
                 val awaitingStart = launchFirst && index == 0 && pkg(s)?.let { it != active } == true
                 val here = !awaitingStart && (captured != null || step is ShortcutStep.OpenApp || step is ShortcutStep.PullShade ||
                     (system != null && expected == null) || (expected != null && active == expected))
+                // 2026-12-20 助手保存的步骤始终重新查找本页唯一导航按钮，禁止退回普通文字或坐标点击。
+                val navigationTap = (step as? ShortcutStep.Tap)?.takeIf { it.navigation }
+                val screen = if (here && navigationTap != null) navigator.snapshot() else null
+                val named = screen?.let { navigationTap?.navigationTarget(it) }
+                // 启动和切页时控件可能还没有出现，交给原有 15 秒门限等待，不重置计时。
+                if (navigationTap != null && !awaitingStart &&
+                    (active != null && active != navigationTap.owner ||
+                        screen != null && (screen.packageName != navigationTap.owner ||
+                            screen.targets.count { it.label == navigationTap.label } > 1))) {
+                    finish("已停在第 ${index + 1} 步（${step.title()}）")
+                    return
+                }
                 val target = if (!here) null else when (step) {
                     is ShortcutStep.Captured -> hit?.let { it.x to it.y }
                     is ShortcutStep.Checked -> null
                     is ShortcutStep.System, is ShortcutStep.OpenApp, is ShortcutStep.Swipe -> 0 to 0
                     is ShortcutStep.PullShade -> service.shortcutScreenSize().let { (if (step.right) it.first * 3 / 4 else it.first / 4) to 1 }
                     is ShortcutStep.ButtonAt -> service.shortcutButtonPoint(step)
-                    is ShortcutStep.Tap -> service.shortcutTextPoint(step.label)
+                    is ShortcutStep.Tap -> if (step.navigation) named?.let { it.x to it.y }
+                        else service.shortcutTextPoint(step.label)
                     is ShortcutStep.Drag -> if (service.shortcutScreenSize() == (step.width to step.height) &&
                         service.shortcutAnchor(step.x, step.y) == step.anchor) step.x to step.y else null
                 }
-                when (gate.observe(target, SystemClock.elapsedRealtime())) {
-                    ShortcutStepGate.Decision.TIMEOUT -> { finish("已停在第 ${index + 1} 步 · ${step.title()}"); return }
+                when (gate.observe(target, SystemClock.elapsedRealtime(), screen)) {
+                    ShortcutStepGate.Decision.TIMEOUT -> { finish("已停在第 ${index + 1} 步（${step.title()}）"); return }
                     ShortcutStepGate.Decision.IN_FLIGHT -> return
                     ShortcutStepGate.Decision.WAIT -> {
                         handler.postDelayed(this, if (target == null) 650L else 250L)
@@ -819,6 +856,8 @@ internal class ShortcutController(private val service: VoiceControlService) {
                     handler.postDelayed(this, 350L)
                 }
                 val ok = when {
+                    navigationTap != null -> (screen != null && named != null && navigator.click(screen, named.id))
+                        .also { if (it) advance(true) }
                     captured != null && hit != null -> replayCaptured(captured,hit,{ token == generation && alive() && unlocked() },::advance)
                     system != null -> VoiceControlService.execute(system.action.command).also { if (it) advance(true) }
                     step is ShortcutStep.OpenApp -> launchComponent(step.component).also { if (it) advance(true) }

@@ -11,6 +11,9 @@ import android.os.Bundle
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ImageView
+import android.widget.ScrollView
+import android.widget.PopupMenu
 import android.widget.TextView
 import android.widget.Toast
 
@@ -20,10 +23,12 @@ internal class ShortcutActivity : ThemedActivity() {
     private fun dp(n: Int) = (resources.displayMetrics.density * n + 0.5f).toInt()
 
     private var editing = false
+    private var renderedEditor: Boolean? = null
     private lateinit var group: NeuCardView
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_shortcuts)
+        findViewById<ScrollView>(R.id.shortcut_scroll).bindHeaderEdge(findViewById(R.id.scroll_edge))
         body = findViewById(R.id.shortcut_body)
         editing = savedInstanceState?.getBoolean("editing") ?: (store.draft != null)
         findViewById<View>(R.id.btn_back).setOnClickListener { onBackPressed() }
@@ -46,51 +51,106 @@ internal class ShortcutActivity : ThemedActivity() {
         render()
     }
 
-    private fun text(value: String, title: Boolean = false) {
-        group.addView(TextView(this).apply {
-            text = value
-            textSize = if (title) 24f else 15f
-            setTextColor(getColor(if (title) R.color.text_primary else R.color.text_secondary))
-            if (title) setTypeface(typeface, Typeface.BOLD)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+    private fun label(value: String, size: Float, color: Int) = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(getColor(color))
+        setLineSpacing(dp(2).toFloat(), 1f)
+    }
+
+    private fun heading(value: String) {
+        body.addView(label(value, 14f, R.color.panel_note).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            letterSpacing = .03f
+            setPadding(dp(31), dp(8), dp(31), 0)
+            if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
         })
     }
-    private fun button(value: String, primary: Boolean = false, action: () -> Unit) {
-        group.addView(actionButton(value, if (primary) Style.ACCENT else Style.ROW, action))
+
+    private fun hint(value: String) {
+        body.addView(label(value, 14f, R.color.panel_note).apply {
+            setPadding(dp(31), dp(8), dp(31), dp(6))
+        })
+    }
+
+    private fun divider() {
+        group.addView(View(this).apply { setBackgroundColor(getColor(R.color.panel_line)) },
+            LinearLayout.LayoutParams(-1, 1).apply { setMargins(dp(12), 0, dp(12), 0) })
+    }
+
+    private fun detailRow(title: String, detail: String = "", number: Int? = null,
+                          more: Button? = null, onClick: () -> Unit) {
+        if (group.childCount > 0) divider()
+        val row = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
+        val target = LinearLayout(this).apply {
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            minimumHeight = dp(56)
+            setPadding(dp(12), dp(12), dp(8), dp(12))
+            setBackgroundResource(R.drawable.row_press)
+            isFocusable = true
+            contentDescription = title
+            setOnClickListener { onClick() }
+        }
+        if (number != null) {
+            target.addView(label(number.toString(), 14f, R.color.session_tint_text).apply {
+                gravity = android.view.Gravity.CENTER
+                minWidth = dp(32)
+                minHeight = dp(32)
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(16).toFloat()
+                    setColor(getColor(R.color.session_tint_surface))
+                }
+            }, LinearLayout.LayoutParams(-2,-2).apply { marginEnd = dp(12) })
+        }
+        val lines = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(label(title, 17f, R.color.text_primary).apply {
+                if (number == null) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            })
+            if (detail.isNotEmpty()) addView(label(detail, 14f, R.color.panel_note).apply {
+                setPadding(0, dp(3), 0, 0)
+            })
+        }
+        target.addView(lines, LinearLayout.LayoutParams(0,-2,1f))
+        if (more == null) target.addView(ImageView(this).apply { setImageResource(R.drawable.ic_chevron) })
+        row.addView(target, LinearLayout.LayoutParams(0,-2,1f))
+        more?.let { row.addView(it, LinearLayout.LayoutParams(dp(48),dp(48))) }
+        group.addView(row)
     }
 
     private enum class Style(val ink: Int, val fill: Int) {
-        ROW(R.color.text_primary, R.color.neu_bg),
-        ACCENT(R.color.session_tint_text, R.color.session_tint_surface),
-        NEUTRAL(R.color.text_primary, R.color.btn_gray),
-        DISCARD(R.color.shortcut_discard_text, R.color.shortcut_discard_surface)
+        ACCENT(android.R.color.white, R.color.button_blue),
+        NEUTRAL(R.color.session_tint_text, R.color.session_tint_surface),
+        MORE(R.color.panel_note, R.color.panel_face)
     }
 
     private fun actionButton(value: String, style: Style, action: () -> Unit) =
         Button(this).apply {
             text = value
             isAllCaps = false
-            minHeight = dp(48)
-            textSize = 16f
+            minHeight = dp(52)
+            textSize = if (style == Style.MORE) 21f else 16f
             setTextColor(getColor(style.ink))
-            gravity = if (style == Style.ROW) android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START else android.view.Gravity.CENTER
-            val sides = dp(if (style == Style.ROW) 16 else 10)
+            gravity = android.view.Gravity.CENTER
+            val sides = dp(8)
             setPadding(sides, dp(8), sides, dp(8))
             val shape = GradientDrawable().apply {
                 cornerRadius = dp(14).toFloat()
                 setColor(getColor(style.fill))
             }
             background = RippleDrawable(ColorStateList.valueOf(0x26888888), shape, null)
-            stateListAnimator = null
+            stateListAnimator = android.animation.AnimatorInflater.loadStateListAnimator(context, R.animator.press_button)
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(2) }
             setOnClickListener { action() }
         }
 
     private fun actions(vararg buttons: Button) {
         val stacked = resources.configuration.fontScale > 1.3f || resources.configuration.screenWidthDp < 340
+        val insideScroll = resources.configuration.screenHeightDp < 480 || resources.configuration.fontScale > 1.6f
         val row = LinearLayout(this).apply {
             orientation = if (stacked) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            val inset = dp(if (insideScroll) 13 else 8)
+            setPadding(inset, dp(8), inset, dp(8))
             isBaselineAligned = false
         }
         buttons.forEachIndexed { index, button ->
@@ -99,7 +159,8 @@ internal class ShortcutActivity : ThemedActivity() {
             if (index > 0 && !stacked) params.marginStart = dp(8)
             row.addView(button, params)
         }
-        group.addView(row)
+        val footer = findViewById<LinearLayout>(R.id.shortcut_footer)
+        if (insideScroll) body.addView(row) else footer.addView(row)
     }
     private fun message(value: String) = Toast.makeText(this, value, Toast.LENGTH_LONG).show()
     private fun change(s: VoiceShortcut) { store.draft = s; editing = true; render() }
@@ -125,23 +186,20 @@ internal class ShortcutActivity : ThemedActivity() {
     }
 
     private fun savedRow(name: String, draft: VoiceShortcut?) {
-        val row = LinearLayout(this).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
-        val open = actionButton(name, Style.ROW) {
-            val saved = store.get(name) ?: return@actionButton
-            if (draft == null || draft == saved) change(saved)
-            else confirm("打开会替换未保存的草稿，继续吗？") { change(saved) }
-        }
-        row.addView(open, LinearLayout.LayoutParams(0, -2, 1f))
-        val more = actionButton("⋯", Style.NEUTRAL) { }
+        val more = actionButton("⋯", Style.MORE) { }
         more.contentDescription = "$name，更多操作"
         more.setOnClickListener {
-            android.widget.PopupMenu(this, more).apply {
+            PopupMenu(this, more).apply {
                 menu.add("修改口令").setOnMenuItemClickListener { rename(name); true }
             }.show()
         }
-        row.addView(more, LinearLayout.LayoutParams(dp(52), dp(48)))
-        group.addView(row)
+        detailRow(name, "说「执行$name」", more = more) {
+            val saved = store.get(name) ?: return@detailRow
+            if (draft == null || draft == saved) change(saved)
+            else confirm("打开会替换未保存的草稿，继续吗？") { change(saved) }
+        }
     }
+
     private fun confirm(title: String, action: () -> Unit) {
         AlertDialog.Builder(this).setMessage(title).setNegativeButton("取消", null)
             .setPositiveButton("确定") { _, _ -> action() }.show()
@@ -149,54 +207,104 @@ internal class ShortcutActivity : ThemedActivity() {
 
     private fun render() {
         body.removeAllViews()
+        findViewById<LinearLayout>(R.id.shortcut_footer).removeAllViews()
         val s = store.draft.takeIf { editing }
-        findViewById<TextView>(R.id.shortcut_heading).text = s?.name?.ifBlank { "新建快捷操作" } ?: "快捷操作"
-        section()
+        val editor = s != null
+        body.revealContent(renderedEditor != null && renderedEditor != editor, if (editor) 1 else -1)
+        renderedEditor = editor
+        val headingView = findViewById<TextView>(R.id.shortcut_heading)
+        val title = s?.name?.ifBlank { "新建快捷操作" } ?: "快捷操作"
+        if (headingView.text.toString() != title) findViewById<ScrollView>(R.id.shortcut_scroll).scrollTo(0, 0)
+        headingView.text = title
+        val menu = findViewById<Button>(R.id.shortcut_more)
+        menu.visibility = if (s == null) View.GONE else View.VISIBLE
         if (s == null) {
-            text("录一遍常用操作，以后说「执行」加口令名称就能重做。")
-            val draft = store.draft
-            if (draft != null && draft.name.isNotBlank()) text("草稿 · ${draft.name}")
-            if (draft == null) actions(actionButton("新建快捷操作", Style.ACCENT) { create() })
-            else actions(
-                actionButton("继续上次录制", Style.ACCENT) { change(draft) },
-                actionButton("新建快捷操作", Style.NEUTRAL) {
-                    confirm("新建会替换未保存的草稿，继续吗？") { create() }
-                }
-            )
-            if (store.names().isNotEmpty()) { section(); text("已保存") }
-            for (name in store.names()) savedRow(name, draft)
+            renderList(store.draft)
             return
         }
-        if (s.name.isNotBlank()) {
-            text("语音口令　执行${s.name}")
-            button("修改口令") { rename(s.name) }
-        }
-        val start = if (s.autoStart) s.app.ifBlank { "自动记住起始应用" } else s.app.ifBlank { "当前页面" }
-        button("起点　$start") { chooseStart(s) }
-        button(if (s.steps.isEmpty()) "开始示范" else "继续示范", primary = true) {
-            if (VoiceControlService.shortcuts?.beginDemo(s) != true) message("请确认无障碍服务已开启")
-            else if (s.component.isEmpty()) moveTaskToBack(true)
-        }
-        text("到目标页面后，点或说「开始录制」。拖动步数可以移动胶囊。要连续记下点按和拖动，打开「精准手势」，再点一次就回到常规录制。")
+        menu.setOnClickListener { editMenu(menu, s) }
         section()
-        text("已录步骤 · ${s.steps.size}")
-        for ((index, step) in s.steps.withIndex()) button("${index + 1}　${step.title()}") { editStep(s, index) }
-        val saveButton = actionButton("保存快捷操作", Style.ACCENT) {
-            if (s.name.isNotBlank()) save(s) else editName("") { name ->
-                store.nameError(name).also { if (it == null) save(s.copy(name = name)) }
-            }
-        }
-        saveButton.isEnabled = s.steps.isNotEmpty() || s.component.isNotEmpty()
-        if (!saveButton.isEnabled) saveButton.alpha = 0.5f
-        actions(actionButton("放弃编辑", Style.DISCARD) {
-            confirm("放弃这份草稿？") { store.draft = null; editing = false; render() }
-        }, saveButton)
-        if (s.name.isNotBlank() && store.get(s.name) != null) {
+        if (s.name.isNotBlank()) detailRow("语音口令", "执行${s.name}") { rename(s.name) }
+        val start = s.app.ifBlank { if (s.autoStart) "自动记住起始应用" else "当前页面" }
+        detailRow("执行起点", start) { chooseStart(s) }
+
+        val empty = s.steps.isEmpty()
+        heading(if (empty) "录制步骤" else "已录步骤 · ${s.steps.size}")
+        if (empty) {
             section()
-            actions(actionButton("删除已保存的快捷操作", Style.DISCARD) {
-                confirm("删除「${s.name}」？") { store.remove(s.name); store.draft = null; editing = false; render() }
+            group.addView(label("点「开始示范」后，先到目标页面，再点或说「开始录制」。", 16f, R.color.text_primary).apply {
+                setPadding(dp(14), dp(16), dp(14), dp(16))
+            })
+        } else {
+            section()
+            s.steps.forEachIndexed { index, step ->
+                detailRow(step.title(), number = index + 1) { editStep(s, index) }
+            }
+            hint("点步骤可调整顺序或删除。")
+        }
+        hint("拖动步数可移动录制条。需要精确拖动时，点「精准手势」。")
+        val record = actionButton(if (empty) "开始示范" else "继续示范",
+            if (empty) Style.ACCENT else Style.NEUTRAL) { begin(s) }
+        if (empty && s.component.isEmpty()) {
+            actions(record)
+        } else {
+            actions(record, actionButton("保存快捷操作", if (empty) Style.NEUTRAL else Style.ACCENT) {
+                if (s.name.isNotBlank()) save(s) else editName("") { name ->
+                    store.nameError(name).also { if (it == null) save(s.copy(name = name)) }
+                }
             })
         }
+    }
+
+    private fun begin(s: VoiceShortcut) {
+        if (VoiceControlService.shortcuts?.beginDemo(s) != true) message("请确认无障碍服务已开启")
+        else if (s.component.isEmpty()) moveTaskToBack(true)
+    }
+
+    private fun renderList(draft: VoiceShortcut?) {
+        if (draft != null) {
+            heading("未完成")
+            section()
+            detailRow(draft.name.ifBlank { "未命名草稿" }, "已录 ${draft.steps.size} 步 · 继续编辑") { change(draft) }
+        }
+        val names = store.names()
+        if (names.isNotEmpty()) {
+            heading("已保存 · ${names.size}")
+            section()
+            names.forEach { savedRow(it, draft) }
+        } else if (draft == null) {
+            heading("把常用操作录成一句口令")
+            hint("例如，录下打开微信、点发现、进朋友圈的步骤，保存为「看朋友圈」。")
+            section()
+            group.addView(label("说「执行看朋友圈」", 18f, R.color.session_tint_text).apply {
+                setPadding(dp(14), dp(18), dp(14), dp(18))
+            })
+        }
+        actions(actionButton("新建快捷操作", Style.ACCENT) {
+            if (draft == null) create()
+            else confirm("新建会替换未保存的草稿，继续吗？") { create() }
+        })
+    }
+
+    private fun editMenu(anchor: View, s: VoiceShortcut) {
+        PopupMenu(this, anchor).apply {
+            if (s.name.isNotBlank()) menu.add("修改口令").setOnMenuItemClickListener { rename(s.name); true }
+            menu.add("放弃编辑").setOnMenuItemClickListener {
+                confirm("放弃这份草稿？") { store.draft = null; editing = false; render() }
+                true
+            }
+            if (s.name.isNotBlank() && store.get(s.name) != null) {
+                menu.add("删除快捷操作").setOnMenuItemClickListener {
+                    confirm("删除「${s.name}」？") {
+                        store.remove(s.name)
+                        store.draft = null
+                        editing = false
+                        render()
+                    }
+                    true
+                }
+            }
+        }.show()
     }
 
     private fun editStep(s: VoiceShortcut, index: Int) {

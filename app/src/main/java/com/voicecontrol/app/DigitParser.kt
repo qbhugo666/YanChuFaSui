@@ -87,7 +87,7 @@ object DigitParser {
 
     /**
      * 宽松重复次数提取（v0.57.8）：剥掉尾部 次/遍/是 → 句中滤出数字字符 → 解析；提不到数字默认 1 次。
-     * ⚠️ 2026-09-29 起**生产路由不再调用本函数**（旧「无数字默认1/句中滤数字」把「我只是/支付五次」
+     * 注意：2026-09-29 起**生产路由不再调用本函数**（旧「无数字默认1/句中滤数字」把「我只是/支付五次」
      * 等闲话触发成重复）——改用 CommandRouting.boundedLooseRepeatCount（结构化边界版）。
      * 保留本函数作为原始提取器与 DigitParserTest 历史锚点，新代码勿再引用。
      */
@@ -102,6 +102,17 @@ object DigitParser {
     }
 
     private val DIGIT_CHARS = "零一二两三四五六七八九十百0123456789".toSet()
+
+    /** 裸报编号没有「点击」前缀作证。听到「一二十三」不能截掉“二”去点 13 号。
+     * 显式点击有独立的「点七…」和起音重复修正，继续用原有解析。 */
+    internal fun parseBareNumber(normalized: String): Int? {
+        if ('十' in normalized) {
+            val folded = collapseLeadingRepeat(normalized)
+            val parts = folded.split('十')
+            if (folded != "十十" && (parts.size != 2 || parts.any { it.length > 1 })) return null
+        }
+        return parseChineseNumber(normalized)
+    }
 
     /** 中文/阿拉伯数字 → Int（支持 0~99） */
     fun parseChineseNumber(s: String): Int? {

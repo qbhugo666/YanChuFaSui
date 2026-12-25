@@ -1,325 +1,81 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- 主页 v0.56.3：新拟物精修版
-     顶栏(logo+设置) + 英雄区双态(未启动=开始控制 / 会话中=正在聆听)
-     + 两张独立卡(指令/使用记录) + 底部关于
-     卡片=NeuCardView 真模糊双阴影（阴影画在卡片自身空当内）；间距=表面间距，已含阴影呼吸位 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:background="@color/page_bg"
-    android:paddingStart="20dp"
-    android:paddingEnd="20dp">
-
-    <!-- 顶栏 -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <ImageView
-            android:layout_width="32dp"
-            android:layout_height="32dp"
-            android:contentDescription="@null"
-            android:src="@drawable/tile_logo" />
-
-        <TextView
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:layout_marginStart="10dp"
-            android:text="@string/app_name"
-            android:textColor="@color/text_primary"
-            android:textSize="20sp"
-            android:textStyle="bold" />
-
-        <ImageView
-            android:id="@+id/btn_settings"
-            android:layout_width="24dp"
-            android:layout_height="24dp"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:clickable="true"
-            android:focusable="true"
-            android:contentDescription="设置"
-            android:src="@drawable/ic_settings" />
+    xmlns:app="http://schemas.android.com/apk/res-auto" style="@style/PageRoot">
+    <LinearLayout style="@style/PageHeader" android:paddingStart="@dimen/page_edge" android:paddingEnd="14dp">
+        <ImageView android:layout_width="30dp" android:layout_height="30dp"
+            android:src="@drawable/tile_logo" android:importantForAccessibility="no" />
+        <TextView style="@style/PageTitle" android:layout_marginStart="10dp" android:text="@string/app_name" />
+        <com.voicecontrol.app.SettingsGear android:id="@+id/btn_settings" style="@style/HeaderAction"
+            android:stateListAnimator="@null"
+            android:contentDescription="设置" android:src="@drawable/ic_settings" />
     </LinearLayout>
 
-    <!-- 英雄区（FrameLayout 叠两个态；clipChildren=false 放行圆形水波涟漪越边） -->
-    <FrameLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:clipChildren="false"
-        android:clipToPadding="false">
-
-        <!-- 态①：未启动（点击开始会话）；clipChildren=false 放行圆形的水波涟漪画出视图方框 -->
-        <com.voicecontrol.app.NeuCardView
-            android:id="@+id/hero_idle"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:clipChildren="false"
-            android:gravity="center"
-            android:orientation="vertical"
-            android:paddingTop="30dp"
-            android:paddingBottom="30dp"
-            android:clickable="true"
-            android:focusable="true"
-            app:neuCornerRadius="28dp"
-            app:neuBlur="10dp"
-            app:neuOffset="5dp"
-            app:neuLightColor="@color/neu_hi"
-            app:neuDarkColor="@color/neu_lo"
-            app:neuSurfaceColor="@color/neu_bg">
-
-            <com.voicecontrol.app.LogoCircleView
-                android:id="@+id/logo_idle"
-                android:layout_width="88dp"
-                android:layout_height="88dp"
-                android:contentDescription="@null" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:text="开始控制"
-                android:textColor="@color/text_primary"
-                android:textSize="22sp"
-                android:textStyle="bold"
-                android:letterSpacing="0.04" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="说出指令，控制手机"
-                android:textColor="@color/text_secondary"
-                android:textSize="14sp" />
-        </com.voicecontrol.app.NeuCardView>
-
-        <!-- 态②：会话中（固定聆听展示，单条命令反馈由胶囊和使用记录显示） -->
-        <com.voicecontrol.app.NeuCardView
-            android:id="@+id/hero_status"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center"
-            android:orientation="vertical"
-            android:paddingTop="26dp"
-            android:paddingBottom="24dp"
-            android:visibility="gone"
-            app:neuCornerRadius="28dp"
-            app:neuBlur="10dp"
-            app:neuOffset="5dp"
-            app:neuLightColor="@color/neu_hi"
-            app:neuDarkColor="@color/neu_lo"
-            app:neuSurfaceColor="@color/neu_bg">
-
-            <com.voicecontrol.app.LogoCircleView
-                android:id="@+id/iv_status_logo"
-                android:layout_width="88dp"
-                android:layout_height="88dp"
-                android:contentDescription="@null" />
-
-            <TextView
-                android:id="@+id/tv_status_title"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:text="正在聆听"
-                android:textColor="@color/text_primary"
-                android:textSize="22sp"
-                android:textStyle="bold"
-                android:letterSpacing="0.04" />
-
-            <TextView
-                android:id="@+id/tv_status_hint"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="请说出指令"
-                android:textColor="@color/text_secondary"
-                android:textSize="14sp" />
-
-            <Button
-                android:id="@+id/btn_end_session"
-                android:layout_width="wrap_content"
-                android:layout_height="44dp"
-                android:layout_marginTop="16dp"
-                android:paddingStart="32dp"
-                android:paddingEnd="32dp"
-                android:background="@drawable/btn_round_gray"
-                android:stateListAnimator="@null"
-                android:text="结束"
-                android:textAllCaps="false"
-                android:textColor="@color/btn_gray_text"
-                android:textSize="15sp" />
-        </com.voicecontrol.app.NeuCardView>
-    </FrameLayout>
-
-    <!-- 卡①：指令 -->
-    <com.voicecontrol.app.NeuCardView
-        android:id="@+id/row_commands"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="16dp"
-        android:paddingEnd="16dp"
-        android:paddingTop="12dp"
-        android:paddingBottom="12dp"
-        android:clickable="true"
-        android:focusable="true"
-        app:neuCornerRadius="22dp"
-        app:neuBlur="8dp"
-        app:neuOffset="4dp"
-        app:neuLightColor="@color/neu_hi"
-        app:neuDarkColor="@color/neu_lo"
-        app:neuSurfaceColor="@color/neu_bg">
-
-        <ImageView
-            android:layout_width="24dp"
-            android:layout_height="24dp"
-            android:contentDescription="@null"
-            android:src="@drawable/ic_book" />
-
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:layout_marginStart="14dp"
+    <ScrollView android:id="@+id/main_scroll" style="@style/BodyScroll">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:paddingStart="@dimen/surface_gutter" android:paddingEnd="@dimen/surface_gutter" android:paddingBottom="16dp"
             android:orientation="vertical">
+            <!-- 只分配额外的高度。小屏和大字优先完整显示内容，空间不足时整页滚动。 -->
+            <Space android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="0.05" />
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="指令"
-                android:textColor="@color/text_primary"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+            <!-- 外壳负责按压，开始和结束各有独立的点击范围。两个状态始终共用较高的尺寸。 -->
+            <com.voicecontrol.app.NeuCardView style="@style/SurfaceGroup" app:neuTactile="true"
+                android:layout_weight="0.20"
+                android:paddingTop="0dp" android:paddingBottom="0dp">
+                <FrameLayout android:layout_width="match_parent" android:layout_height="match_parent">
+                    <LinearLayout android:id="@+id/hero_idle" style="@style/HomeSession"
+                        android:clickable="true" android:focusable="true">
+                        <com.voicecontrol.app.LogoCircleView android:id="@+id/logo_idle" style="@style/HomeLogo" />
+                        <TextView style="@style/HomeStatus" android:id="@+id/tv_idle_title" android:text="开始控制" />
+                    </LinearLayout>
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:text="查看可以说什么"
-                android:textColor="@color/text_secondary"
-                android:textSize="13sp" />
+                    <LinearLayout android:id="@+id/hero_status" style="@style/HomeSession"
+                        android:visibility="invisible">
+                        <com.voicecontrol.app.LogoCircleView android:id="@+id/iv_status_logo" style="@style/HomeLogo" />
+                        <TextView style="@style/HomeStatus" android:id="@+id/tv_status_title"
+                            android:text="正在聆听" />
+                        <com.voicecontrol.app.NeuButton android:id="@+id/btn_end_session"
+                            style="@style/EndSessionKey" android:layout_marginTop="10dp" android:text="结束" />
+                    </LinearLayout>
+                </FrameLayout>
+            </com.voicecontrol.app.NeuCardView>
+
+            <com.voicecontrol.app.NeuCardView style="@style/PanelGroup">
+                <LinearLayout style="@style/ActiveRow" android:minHeight="70dp" android:id="@+id/row_commands">
+                    <ImageView style="@style/HomeIcon" android:contentDescription="@null" android:src="@drawable/ic_lucide_book_open" />
+                    <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+                        android:layout_height="wrap_content" android:orientation="vertical">
+                        <TextView style="@style/PanelLabel" android:text="指令" />
+                        <TextView style="@style/PanelNote" android:text="查看口令示例" />
+                    </LinearLayout>
+                    <ImageView style="@style/RowArrow" android:layout_marginStart="8dp" android:contentDescription="@null" />
+                </LinearLayout>
+                <View style="@style/PanelDivider" android:layout_marginStart="57dp" />
+                <LinearLayout style="@style/ActiveRow" android:minHeight="70dp" android:id="@+id/row_usage">
+                    <ImageView style="@style/HomeIcon" android:contentDescription="@null" android:src="@drawable/ic_lucide_rotate_ccw_clock" />
+                    <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+                        android:layout_height="wrap_content" android:orientation="vertical">
+                        <TextView style="@style/PanelLabel" android:text="使用记录" />
+                        <TextView style="@style/PanelNote" android:text="查看执行结果" />
+                    </LinearLayout>
+                    <ImageView style="@style/RowArrow" android:layout_marginStart="8dp" android:contentDescription="@null" />
+                </LinearLayout>
+            </com.voicecontrol.app.NeuCardView>
+
+            <!-- 只在页脚上下重新分配富余高度，主卡与两个入口不挪位。 -->
+            <Space android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="0.67" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:gravity="center" android:orientation="horizontal">
+                <TextView android:id="@+id/tv_about" style="@style/SoftAction"
+                    android:textColor="@color/text_secondary" android:text="关于" />
+                <View android:layout_width="1dp" android:layout_height="14dp"
+                    android:layout_marginStart="4dp" android:layout_marginEnd="4dp"
+                    android:background="@color/neu_rim" />
+                <TextView android:id="@+id/tv_support" style="@style/SoftAction"
+                    android:textColor="@color/text_secondary" android:text="支持作者" />
+            </LinearLayout>
+            <TextView android:id="@+id/tv_version" style="@style/RowHint"
+                android:layout_marginTop="0dp" android:gravity="center"
+                android:textColor="@color/text_footer" android:textSize="12sp" />
+            <Space android:layout_width="1dp" android:layout_height="0dp" android:layout_weight="0.08" />
         </LinearLayout>
-
-        <ImageView
-            android:layout_width="8dp"
-            android:layout_height="14dp"
-            android:contentDescription="@null"
-            android:src="@drawable/ic_chevron" />
-    </com.voicecontrol.app.NeuCardView>
-
-    <!-- 卡②：使用记录 -->
-    <com.voicecontrol.app.NeuCardView
-        android:id="@+id/row_usage"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="16dp"
-        android:paddingEnd="16dp"
-        android:paddingTop="12dp"
-        android:paddingBottom="12dp"
-        android:clickable="true"
-        android:focusable="true"
-        app:neuCornerRadius="22dp"
-        app:neuBlur="8dp"
-        app:neuOffset="4dp"
-        app:neuLightColor="@color/neu_hi"
-        app:neuDarkColor="@color/neu_lo"
-        app:neuSurfaceColor="@color/neu_bg">
-
-        <ImageView
-            android:layout_width="24dp"
-            android:layout_height="24dp"
-            android:contentDescription="@null"
-            android:src="@drawable/ic_clock" />
-
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:layout_marginStart="14dp"
-            android:orientation="vertical">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="使用记录"
-                android:textColor="@color/text_primary"
-                android:textSize="16sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:text="最近执行的操作"
-                android:textColor="@color/text_secondary"
-                android:textSize="13sp" />
-        </LinearLayout>
-
-        <ImageView
-            android:layout_width="8dp"
-            android:layout_height="14dp"
-            android:contentDescription="@null"
-            android:src="@drawable/ic_chevron" />
-    </com.voicecontrol.app.NeuCardView>
-
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1" />
-
-    <!-- 底部 -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="16dp"
-        android:gravity="center"
-        android:orientation="horizontal">
-
-        <TextView
-            android:id="@+id/tv_about"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:padding="6dp"
-            android:text="关于"
-            android:textColor="@color/text_secondary"
-            android:textSize="13sp" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:padding="6dp"
-            android:text="·"
-            android:textColor="@color/text_hint"
-            android:textSize="13sp" />
-
-        <TextView
-            android:id="@+id/tv_support"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:padding="6dp"
-            android:text="支持作者"
-            android:textColor="@color/text_secondary"
-            android:textSize="13sp" />
-    </LinearLayout>
-
-    <TextView
-        android:id="@+id/tv_version"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="center_horizontal"
-        android:layout_marginBottom="12dp"
-        android:textColor="@color/text_hint"
-        android:textSize="12sp" />
+    </ScrollView>
 </LinearLayout>

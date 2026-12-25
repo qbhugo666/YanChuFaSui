@@ -33,6 +33,33 @@ internal class SystemPanelWindows(private val service: VoiceControlService) {
         hintAt = e.eventTime
     }
 
+    /** 共用覆盖范围和触摸区域判断，顶端通知小条不能替换当前页面。 */
+    private fun coversPanel(window: Window, bounds: Rect, width: Int, height: Int): Boolean {
+        if (!SystemPanelLayout.coversScreen(bounds.left, bounds.top, bounds.right, bounds.bottom, width, height) ||
+            SystemPanelLayout.transient(window.title?.toString().orEmpty())) return false
+        if (Build.VERSION.SDK_INT < 30) return true
+        val region = Region().also(window::getRegionInScreen)
+        return region.contains(width / 3, height / 2) || region.contains(2 * width / 3, height / 2)
+    }
+
+    /** 控制中心已展开、活动根却仍在桌面时，编号和执行必须看到同一面板。 */
+    fun controlsAbove(windows: List<Window>, activeId: Int): Node? {
+        val layer = windows.firstOrNull { it.id == activeId }?.layer ?: return null
+        val (width, height) = service.shortcutScreenSize()
+        for (window in windows.sortedByDescending { it.layer }) {
+            if (window.layer <= layer) break
+            if (window.type != Window.TYPE_SYSTEM && window.type != Window.TYPE_APPLICATION) continue
+            if (!coversPanel(window, Rect().also(window::getBoundsInScreen), width, height)) continue
+            val root = window.root ?: return null
+            val panel = classify(root, window.type == Window.TYPE_SYSTEM, window.id, window.isFocused,
+                window.title, width, height)
+            if (panel is PanelScene.Open && panel.action == ShortcutStep.SystemAction.CONTROLS) return root
+            root.recycle()
+            return null
+        }
+        return null
+    }
+
     fun read(): PanelScene {
         val (width, height) = service.shortcutScreenSize()
         val windows = service.readInteractiveWindows().sortedByDescending { it.layer }
@@ -52,13 +79,7 @@ internal class SystemPanelWindows(private val service: VoiceControlService) {
                 if (window.type != Window.TYPE_SYSTEM && window.type != Window.TYPE_APPLICATION) continue
                 val bounds = Rect().also(window::getBoundsInScreen)
                 if (window.type == Window.TYPE_APPLICATION && !bounds.isEmpty && window.isFocused) appVisible = true
-                if (!SystemPanelLayout.coversScreen(bounds.left, bounds.top, bounds.right, bounds.bottom, width, height)) continue
-                if (SystemPanelLayout.transient(window.title?.toString().orEmpty())) continue
-                if (Build.VERSION.SDK_INT >= 30) {
-                    val region = Region().also(window::getRegionInScreen)
-                    // A banner can have full-size layout bounds but only a strip is touchable.
-                    if (!region.contains(width / 3, height / 2) && !region.contains(2 * width / 3, height / 2)) continue
-                }
+                if (!coversPanel(window, bounds, width, height)) continue
                 val root = window.root ?: service.rootInActiveWindow?.let {
                     if (it.windowId == window.id) it else { it.recycle(); null }
                 }

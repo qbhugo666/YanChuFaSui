@@ -1,0 +1,102 @@
+<resources>
+    <style name="LabNote" parent="PanelNote">
+        <item name="android:layout_marginStart">32dp</item>
+        <item name="android:layout_marginEnd">32dp</item>
+        <item name="android:lineSpacingExtra">4dp</item>
+    </style>
+    <style name="LabSwitch">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:track">@drawable/neu_switch_track</item>
+        <item name="android:thumb">@drawable/neu_switch_thumb</item>
+        <item name="android:thumbOffset">2dp</item>
+        <item name="android:showText">false</item>
+        <item name="android:saveEnabled">false</item>
+    </style>
+    <style name="LabKeyAction" parent="SoftAction">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:paddingStart">6dp</item>
+        <item name="android:paddingEnd">6dp</item>
+        <item name="android:paddingTop">8dp</item>
+        <item name="android:paddingBottom">8dp</item>
+    </style>
+
+    <string name="lab_title">实验室</string>
+    <string name="lab_back">返回</string>
+    <string name="lab_preview">预览</string>
+    <string name="lab_intro">默认在本机识别。云端语音和 AI 操作可分别开启。</string>
+    <string name="lab_footer">请使用自己的 API 密钥。费用计入对应的服务商账户。</string>
+
+    <string name="lab_speech">云端语音</string>
+    <string name="lab_speech_provider">豆包流式语音识别 2.0</string>
+    <string name="lab_how">怎么用</string>
+    <string name="lab_collapse">收起</string>
+    <string name="lab_speech_example">自动识别语音指令和听写</string>
+    <string name="lab_speech_reenable">现改为自动识别每句话，请重新开启。密钥已保留。</string>
+    <string name="lab_speech_first">照常说「点击二」「向上滑动」。要打字时，点进普通输入框，说「输入」后开始听写。</string>
+    <string name="lab_speech_second">断网或云端识别失败时，由本机接手。通话、共享收音和锁屏时不使用云端语音。</string>
+    <string name="lab_speech_consent">开启后，普通聆听和听写时，手机会自动把检测到的每句话实时发给火山引擎，由豆包识别。声音可能包含旁人的谈话和环境声。\n\n检测到密码框时只在本机识别。手机仍会保留使用记录，请在谈及私密内容前关闭「云端语音」。\n\n费用计入你的火山引擎账户。</string>
+    <string name="lab_speech_key">火山引擎语音控制台的 API Key</string>
+    <string name="lab_speech_hint">需开通豆包流式语音识别模型 2.0 小时版。</string>
+
+    <string name="lab_ai">AI 操作</string>
+    <string name="lab_ai_provider">DeepSeek Flash</string>
+    <string name="lab_ai_example">和小助手聊天、找页面</string>
+    <string name="lab_ai_screen_example">和小助手聊天、看屏、找页面</string>
+    <string name="lab_ai_reenable">密钥已保留。请重新开启，确认新的数据用途。</string>
+    <string name="lab_assistant_enter">进入助手</string>
+    <string name="lab_assistant_leave">退出助手</string>
+    <string name="lab_assistant_ready">助手在听，直接提问或说任务</string>
+    <string name="lab_assistant_accessibility">请先在系统设置中开启言出法随的无障碍服务</string>
+    <string name="lab_assistant_audio">请先在系统设置中允许言出法随使用麦克风</string>
+    <string name="lab_assistant_unavailable">暂时无法进入助手，请稍后再试</string>
+    <string name="lab_ai_first">普通聆听时说「小助手」，或点「进入助手」。试试「给我讲个笑话」，再说「再短一点」。\n\n也可以说「帮我打开微信朋友圈」。助手追问时，直接说出选项。看到保存提示后，20 秒内说「保存为看朋友圈」，下次说「执行看朋友圈」即可。</string>
+    <string name="lab_ai_second">「停止操作」停下当前任务。\n「退出助手」清除本次对话记忆，回到普通聆听。\n「退出」结束聆听。\n\n选中密码框后，说「输入密码」使用键盘，或说「粘贴密码」在本机粘贴。请不要念出密码。\n\n锁屏、通话或聆听结束时，助手会退出。</string>
+    <string name="lab_ai_consent">开启后会进入助手并开始聆听。助手可以调用手机操作。手机会按需把识别出的文字、页面和按钮名称、编号及操作步骤发给 DeepSeek。\n\n说「退出助手」会清除最近几轮临时对话。已验证的菜单入口自动保存在本机。你教过的相关说法、快捷操作名和偏好可随问题发给所选模型。可在「记忆与用量」中移除记忆。\n\n%1$s\n\n助手可能听错、答错或点错。请避开隐私内容。说「停止操作」可停下当前任务。</string>
+    <string name="lab_memory">记忆与用量</string>
+    <string name="lab_memory_guide">说「以后我说开短视频，就打开抖音」或「记住我喜欢简短的回答」。相关偏好和名称可能随提问发给所选模型。\n\n小助手会在本机记住走通过的菜单入口。退出后仍保留。可逐条移除或说「忘掉字号」。</string>
+    <string name="lab_menu_step">%1$s · 查找%2$s\n%3$s → %4$s</string>
+    <string name="lab_memory_empty">还没有保存的记忆</string>
+    <string name="lab_usage">模型用量 · Token</string>
+    <string name="lab_usage_guide">汇总本机各模型返回的数据。缓存命中已包含在输入中。不含云端语音，实际费用以服务商账单为准。</string>
+    <string name="lab_forget">忘记</string>
+    <string name="lab_forget_check">确认忘记</string>
+    <string name="lab_done">完成</string>
+    <string name="lab_reset">重置统计</string>
+    <string name="lab_reset_check">确认重置</string>
+    <string name="lab_ai_text_consent">这台手机只向 DeepSeek 发送文字，不发送画面。看屏需要 Android 14 或更高版本。</string>
+    <string name="lab_ai_screen_consent">问到当前界面时，手机会按需发送一张当前应用的画面，无需先说「看屏幕」。桌面、网页、商品和聊天页面上的内容都可能随图发给 DeepSeek。看屏操作会按步骤发送必要的画面和手势位置。只有说「实时操作」才会连续看屏。截图不保存在手机上。</string>
+    <string name="lab_ai_key">所选服务的 API Key</string>
+    <string name="lab_change_model">模型与密钥</string>
+    <string name="lab_service_name">AI 服务</string>
+    <string name="lab_model_name">模型名称</string>
+    <string name="lab_model_hint">请填写支持看图的模型名</string>
+    <string name="lab_endpoint">兼容 OpenAI 的 HTTPS 接口地址</string>
+    <string name="lab_url_hint">https://example.com/v1</string>
+    <string name="lab_invalid_profile">请核对模型名称和 HTTPS 地址，密钥请单独填写。</string>
+    <string name="lab_changing_profile">换用其他服务时请填入对应的新密钥。聊天文字和按需截取的画面将发给所选服务。仅使用你信任的地址。</string>
+    <string name="lab_profile_display">%1$s · %2$s</string>
+    <string name="lab_screen_guide">想知道眼前的东西是什么，直接问「这个是什么东西」。助手会看一张当前画面，只回答，不点击。需要支持看图的模型。\n\n在拼图里还可以说\n「看屏幕，指出蓝色方块」\n「看屏幕，把蓝色方块拖到空位」\n「实时操作，看到蓝色方块就点它」\n\n看屏操作最多 4 步、35 秒。实时操作最多发 16 张图、执行 12 步，最长 45 秒。</string>
+
+    <string name="lab_key_hint">在这里粘贴 API Key</string>
+    <string name="lab_key_privacy">密钥加密保存在本机，不随配置导出。使用时可能产生费用。</string>
+    <string name="lab_key_invalid">请检查密钥是否完整，去掉空格、换行和其他说明文字。</string>
+    <string name="lab_key_failure">保存失败，服务已关闭。请稍后重试。</string>
+    <string name="lab_key_delete_failure">服务已关闭，未能完全移除密钥，请重试。</string>
+    <string name="lab_key_delete_note">将关闭%1$s并移除本机密钥。服务商账户中的密钥仍然有效。</string>
+    <string name="lab_permission_hint">用量计入你的服务商账户，可能产生费用。</string>
+    <string name="lab_agree">同意并开启</string>
+    <string name="lab_enable">开启%1$s</string>
+    <string name="lab_replace">更换密钥</string>
+    <string name="lab_replace_title">更换%1$s密钥</string>
+    <string name="lab_replace_note">保存后，「%1$s」将使用新密钥。原密钥仍可在服务商平台管理。</string>
+    <string name="lab_remove">移除密钥</string>
+    <string name="lab_remove_title">移除%1$s密钥</string>
+    <string name="lab_save">保存</string>
+    <string name="lab_service_ready">已开启%1$s</string>
+    <string name="lab_updated">密钥已更新</string>
+    <string name="lab_removed">已移除本机密钥</string>
+</resources>

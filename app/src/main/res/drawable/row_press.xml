@@ -1,15 +1,6 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- 卡内行按压反馈：整条覆盖不圆角（用户拍板：圆角与卡角对不齐会露脚，整条最干净）。
-     静态变色 7% 黑，松手即消 -->
-<selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:state_pressed="true">
-        <shape>
-            <solid android:color="#12000000" />
-        </shape>
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="@color/press_wash">
+    <item android:id="@android:id/mask">
+        <shape><solid android:color="#FFFFFF" /></shape>
     </item>
-    <item>
-        <shape>
-            <solid android:color="#00000000" />
-        </shape>
-    </item>
-</selector>
+</ripple>

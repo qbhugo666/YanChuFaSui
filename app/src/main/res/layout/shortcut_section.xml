@@ -1,14 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <com.voicecontrol.app.NeuCardView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
-    android:orientation="vertical"
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:layout_marginTop="12dp"
-    android:padding="6dp"
-    app:neuCornerRadius="22dp"
+    style="@style/PanelGroup"
+    android:layout_marginTop="1dp"
+    android:paddingStart="6dp" android:paddingEnd="6dp"
+    android:paddingTop="6dp" android:paddingBottom="6dp"
     app:neuBlur="8dp"
-    app:neuOffset="4dp"
-    app:neuSurfaceColor="@color/neu_bg"
-    app:neuLightColor="@color/neu_hi"
-    app:neuDarkColor="@color/neu_lo" />
+    app:neuOffset="4dp" />

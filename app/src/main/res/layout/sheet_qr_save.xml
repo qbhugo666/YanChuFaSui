@@ -16,10 +16,12 @@
         <TextView
             android:id="@+id/btn_save_gallery"
             android:layout_width="match_parent"
-            android:layout_height="52dp"
+            android:layout_height="wrap_content"
+            android:minHeight="54dp"
+            android:stateListAnimator="@animator/press_button"
             android:gravity="center"
             android:text="保存到相册"
-            android:textColor="#0A84FF"
+            android:textColor="@color/session_tint_text"
             android:textSize="16sp"
             android:background="?android:attr/selectableItemBackground"
             android:clickable="true"
@@ -28,12 +30,14 @@
         <View
             android:layout_width="match_parent"
             android:layout_height="0.5dp"
-            android:background="@color/divider" />
+            android:background="@color/panel_line" />
 
         <TextView
             android:id="@+id/btn_sheet_cancel"
             android:layout_width="match_parent"
-            android:layout_height="52dp"
+            android:layout_height="wrap_content"
+            android:minHeight="54dp"
+            android:stateListAnimator="@animator/press_button"
             android:gravity="center"
             android:text="取消"
             android:textColor="@color/text_primary"

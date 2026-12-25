@@ -6,7 +6,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal sealed class ShortcutStep {
-    data class Tap(val label: String, val owner: String = "") : ShortcutStep()
+    data class Tap(val label: String, val owner: String = "", val navigation: Boolean = false) : ShortcutStep() {
+        fun safeNavigation() = navigation && LabNavigatorRules.allowedPackage(owner) &&
+            label != "图标" && LabNavigatorRules.label(label) == label
+
+        fun navigationTarget(screen: LabNavigator.Screen): LabNavigator.Target? {
+            if (!safeNavigation() || screen.packageName != owner) return null
+            return screen.targets.singleOrNull { it.label == label }
+        }
+    }
     data class Drag(val x: Int, val y: Int, val endX: Int, val endY: Int,
                     val width: Int, val height: Int, val anchor: String, val owner: String = "") : ShortcutStep() {
         fun valid() = width > 1 && height > 1 && x in 0 until width && endX in 0 until width &&
@@ -81,7 +89,8 @@ internal data class VoiceShortcut(val name: String, val app: String, val compone
             val item = when (s) {
                 is ShortcutStep.Captured -> JSONArray().put("recorded").put(s.data.json())
                 is ShortcutStep.Checked -> error("嵌套页面条件")
-                is ShortcutStep.Tap -> JSONArray().put("tap").put(s.label).put(s.owner)
+                // 2026-12-20 新类型让旧版本拒绝未知导航步骤，避免降级为普通文字点击。
+                is ShortcutStep.Tap -> JSONArray().put(if (s.navigation) "navigation" else "tap").put(s.label).put(s.owner)
                 is ShortcutStep.Drag -> JSONArray().put("drag").put(s.x).put(s.y).put(s.endX).put(s.endY)
                     .put(s.width).put(s.height).put(s.anchor).put(s.owner)
                 is ShortcutStep.System -> JSONArray().put("system").put(s.action.name).also { if (s.owner.isNotEmpty()) it.put(s.owner) }
@@ -115,6 +124,8 @@ internal data class VoiceShortcut(val name: String, val app: String, val compone
                 val step = when (a.getString(0)) {
                     "recorded" -> ShortcutStep.Captured(RecordedAction.read(a.getJSONObject(1)))
                     "tap" -> ShortcutStep.Tap(a.getString(1).also { require(it.isNotBlank() && it.length <= 80) }, a.optString(2))
+                    "navigation" -> ShortcutStep.Tap(a.getString(1), a.getString(2), navigation = true)
+                        .also { require(it.safeNavigation()) }
                     "drag" -> ShortcutStep.Drag(a.getInt(1), a.getInt(2), a.getInt(3), a.getInt(4),
                         a.getInt(5), a.getInt(6), a.getString(7), a.optString(8)).also { require(it.valid()) }
                     "system" -> ShortcutStep.System(ShortcutStep.SystemAction.valueOf(a.getString(1)), a.optString(2))
@@ -159,6 +170,22 @@ internal class ShortcutStore(private val prefs: SharedPreferences, private val c
     fun save(value: VoiceShortcut) {
         prefs.edit().putString("saved:${value.name}", value.encode()).remove("draft").apply()
     }
+    // 新建助手路径与手录编辑器共用清单，不接管、不删除尚未完成的手录草稿。
+    fun saveNavigation(value: VoiceShortcut): String? = synchronized(prefs) {
+        nameError(value.name)?.let { return it }
+        // 旧版的两个入口词仍是保留名称，避免存量快捷操作在版本间发生冲突。
+        if (LabPolicy.request(value.name) != null || LabPolicy.stop(value.name) ||
+            value.name == "云端听写" || value.name == "云端指令")
+            return "这个说法已是操作口令，请换个名字"
+        if (draft?.name == value.name) return "已有同名草稿，请换个口令"
+        val owner = (value.steps.firstOrNull() as? ShortcutStep.Tap)?.owner
+        if (owner == null || value.steps.size > VoiceShortcut.LIMIT ||
+            value.steps.any { it !is ShortcutStep.Tap || !it.safeNavigation() || it.owner != owner } ||
+            value.component.isNotEmpty() && (value.component.substringBefore('/', "") != owner ||
+                value.component.substringAfter('/').isBlank())) return "这条路径不能保存"
+        prefs.edit().putString("saved:${value.name}", value.encode()).apply()
+        null
+    }
     fun nameError(name: String, old: String? = null): String? = ShortcutWords.nameError(name, old,
         { prefs.contains("saved:$it") }, commands())
     fun rename(old: String, name: String): String? {
@@ -177,19 +204,22 @@ internal class ShortcutStore(private val prefs: SharedPreferences, private val c
 internal class ShortcutStepGate(start: Long) {
     private val deadline = start + 15_000L
     private var last: Pair<Int, Int>? = null
+    private var lastScreen: LabNavigator.Screen? = null
     private var sent = false
     enum class Decision { WAIT, READY, IN_FLIGHT, TIMEOUT }
 
-    fun observe(target: Pair<Int, Int>?, now: Long): Decision {
+    fun observe(target: Pair<Int, Int>?, now: Long, screen: LabNavigator.Screen? = null): Decision {
         if (now >= deadline) return Decision.TIMEOUT
         if (sent) return Decision.IN_FLIGHT
-        val stable = target != null && target == last
+        // 同一位置的按钮可能来自另一页。助手路径还要连续两次看到一致的页面。
+        val stable = target != null && target == last && screen == lastScreen
         last = target
+        lastScreen = if (target != null) screen else null
         return if (stable) Decision.READY else Decision.WAIT
     }
     fun delayForCompletion(now: Long) = (deadline - now).coerceAtLeast(1)
     fun dispatched() { sent = true }
-    fun invalidate() { last = null }
+    fun invalidate() { last = null; lastScreen = null }
 }
 
 /** A single launcher animation may report several scroll updates for one page turn. */

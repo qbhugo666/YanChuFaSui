@@ -1,0 +1,11 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:paddingStart="20dp" android:paddingEnd="20dp" android:orientation="vertical">
+    <TextView style="@style/RowValue" android:id="@+id/help_section"
+        android:layout_marginTop="12dp" android:layout_marginBottom="5dp" android:textStyle="bold" />
+    <TextView style="@style/RowLabel" android:id="@+id/help_phrase"
+        android:textStyle="bold" android:paddingTop="9dp" />
+    <TextView style="@style/PanelNote" android:id="@+id/help_note"
+        android:textSize="14sp" android:paddingBottom="9dp" />
+    <View style="@style/PanelDivider" android:layout_marginStart="0dp" android:layout_marginEnd="0dp" />
+</LinearLayout>

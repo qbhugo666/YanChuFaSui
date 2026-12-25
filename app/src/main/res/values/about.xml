@@ -1,0 +1,52 @@
+<resources>
+    <string name="about_title">关于</string>
+    <string name="about_tagline">系统级 · 默认离线 · 中文原生</string>
+
+    <string name="about_background">01 · 项目背景</string>
+    <string name="about_background_intro">在当前的无障碍（Accessibility）生态中，系统级的中文化语音交互存在明显的体验断层：</string>
+    <string name="about_ecosystem">生态壁垒</string>
+    <string name="about_ecosystem_detail">iOS 具备完善的语音控制体系，但硬件准入门槛较高，将大量用户挡在门外。</string>
+    <string name="about_language">本地化短板</string>
+    <string name="about_language_detail">Android 原生的 Google Voice Access 至今未适配中文，国内环境无法可用。</string>
+    <string name="about_maintenance">维护停滞</string>
+    <string name="about_maintenance_detail">国产安卓阵营，几乎没有任何厂商投入系统级的语音控制；唯一跟进过的小米曾为肢体障碍用户引入语音辅助，但长期缺乏更新与维护，已难以适配当前复杂的应用生态。</string>
+    <string name="about_need">无障碍在多数厂商的优先级清单上，是一项可以无限延后的功能；但对肢体障碍用户而言，它是使用手机的唯一入口。</string>
+    <string name="about_author_story">作为一名 22 岁的 SMA（脊髓性肌萎缩症）患者，系统级语音控制是我独立生活的地基。我通过 Vibe Coding——一个人与 AI 深度协作——完成了这款软件。</string>
+
+    <string name="about_name">02 · 关于命名</string>
+    <string name="about_meaning">「言出法随」——说出口的话，随即成为法则。在这里，这是字面事实：你说的每一句话，都是设备立即执行的指令。</string>
+    <string name="about_purpose">障碍源于工具与环境的缺位，而非身体本身。让指令说完即被执行，就是把操作权平等地交还给每一位使用者。</string>
+
+    <string name="about_features">03 · 核心特性</string>
+    <string name="about_offline">离线语音引擎</string>
+    <string name="about_offline_detail">日常口令和听写由手机上的 SenseVoice 处理。实验室默认关闭，只有开启并主动调用相应服务时，才会向所选服务商发送必要信息。</string>
+    <string name="about_label">语义节点点击</string>
+    <string name="about_label_detail">说出屏幕上的文字（如「点击微信」），直接点按对应元素。</string>
+    <string name="about_numbers">元素编号索引</string>
+    <string name="about_numbers_detail">屏幕可交互元素自动编号，呼叫数字即可精准触发。</string>
+    <string name="about_grid">全屏网格化点选</string>
+    <string name="about_grid_detail">全屏 3×4 网格，最多 5 级缩放，对无文字界面实现像素级点选。</string>
+    <string name="about_system">系统级深度控制</string>
+    <string name="about_system_detail">滑动、摇移、长按、重复回放，以及锁屏、通知中心、控制中心；媒体音量锁定 80% 上限，杜绝误识别导致的音量失控。</string>
+    <string name="about_feedback">实时反馈</string>
+    <string name="about_feedback_detail">灵动岛式胶囊、实时声波与手势流光，指令状态全程可见。</string>
+
+    <string name="about_safety">04 · 安全设计</string>
+    <string name="about_safety_intro">语音控制的前提，是使用者始终保有对设备的完全控制。</string>
+    <string name="about_session">会话制</string>
+    <string name="about_session_detail">言出法随只在会话中收音。说「退出」、锁屏或到达会话截止时间，就会释放麦克风。</string>
+    <string name="about_timing">会话时长</string>
+    <string name="about_timing_detail">单次最多 25 分钟。在设置里可选择连续使用，或指定确认时间。到确认时间前 20 秒提醒你说「继续」。</string>
+    <string name="about_protection">熔断</string>
+    <string name="about_protection_detail">短时间异常密集的指令执行会被自动中止，防止误识别引发连锁操作。</string>
+    <string name="about_recovery">静默自愈</string>
+    <string name="about_recovery_detail">系统强停服务并撤销无障碍开关后，下次启动自动写回，无需手动重设。</string>
+
+    <string name="about_vision">05 · 项目愿景</string>
+    <string name="about_audience">《言出法随》源于我个人的需求，但面向所有被「按钮」排除在外的人。</string>
+    <string name="about_goal">无障碍设计的终极目标，是让「无障碍」失去存在的必要。</string>
+    <string name="about_closing">言出，法随。愿每一次开口，都有回应。</string>
+
+    <string name="about_support">支持</string>
+    <string name="about_author">黄信豪 Hugo</string>
+</resources>

@@ -44,9 +44,9 @@ object CustomBindings {
 
     // 数字绑定（v0.50.0 用户提议，二级入口选数字避免摊平动作列表）：
     // tap_number_N=点击编号 N（编号 1~50，用户拍板）；grid_tap_N=点击第 N 格——
-    // 网格 3×4 一层就 12 格，「第 N 格」永远指当前层，绑 13+ 永远点不到=坑用户，故上限 12
+    // 绑定允许密集网格；执行仍须核对当前层确实显示了该编号。
     const val MAX_NUMBER = 50
-    const val GRID_CELLS = 12
+    const val GRID_CELLS = VoiceGrid.MAX_CELLS
     const val ACTION_PREFIX_TAP_NUMBER = "tap_number_"
     const val ACTION_PREFIX_GRID_TAP = "grid_tap_"
 

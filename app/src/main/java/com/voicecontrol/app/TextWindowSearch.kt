@@ -50,7 +50,10 @@ internal object TextWindowSearch {
             private val decorations = setOf("btn", "button", "iv", "tv", "img", "image", "icon", "arrow", "view")
             private val translations = mapOf(
                 "next" to setOf("下一个", "下一条"), "previous" to setOf("上一个", "上一条"),
-                "prev" to setOf("上一个", "上一条"), "next answer" to setOf("下一个回答", "下一条回答"),
+                "prev" to setOf("上一个", "上一条"),
+                "next answer" to setOf("下一个", "下一条", "下一个回答", "下一条回答"),
+                "previous answer" to setOf("上一个", "上一条", "上一个回答", "上一条回答"),
+                "next item" to setOf("下一个", "下一条"), "previous item" to setOf("上一个", "上一条"),
                 "expand" to setOf("展开"), "expand text" to setOf("展开全文"),
                 "read more" to setOf("阅读全文", "阅读更多"), "collapse" to setOf("收起"),
                 "search" to setOf("搜索"), "close" to setOf("关闭"), "back" to setOf("返回")

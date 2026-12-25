@@ -3,6 +3,7 @@
 # https://github.com/amzxyz/rime-wanxiang/blob/v18.2.0/dicts/mixed.dict.yaml
 # CC BY 4.0: https://creativecommons.org/licenses/by/4.0/
 # 裁剪为少量词条，移除了输入法编码和词频，并补充本项目的识别别名及标准显示写法。
+严症	炎症
 chat gpt	ChatGPT
 chat g p t	ChatGPT
 git hub	GitHub

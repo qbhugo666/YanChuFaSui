@@ -1,0 +1,2 @@
+# The vocabulary is verified byte-for-byte against the speech model.
+app/src/main/assets/tokens.txt text eol=lf

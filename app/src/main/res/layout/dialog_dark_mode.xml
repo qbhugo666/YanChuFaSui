@@ -1,132 +1,35 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- 深色模式选择弹窗 v0.56.14：卡片式（24dp 圆角 + elevation 柔投影）
-     居中标题 + 三行单选（左标签右蓝点指示，发丝线分隔）+ 底部品牌蓝完成胶囊 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:orientation="vertical"
-    android:background="@drawable/bg_dialog"
-    android:elevation="12dp"
-    android:paddingTop="22dp">
-
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="center_horizontal"
-        android:text="深色模式"
-        android:textColor="@color/text_primary"
-        android:textSize="17sp"
-        android:textStyle="bold"
-        android:letterSpacing="0.02" />
-
-    <LinearLayout
-        android:id="@+id/row_follow"
-        android:layout_width="match_parent"
-        android:layout_height="52dp"
-        android:layout_marginTop="8dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="22dp"
-        android:paddingEnd="22dp"
-        android:clickable="true"
-        android:focusable="true">
-
-        <TextView
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="跟随系统"
-            android:textColor="@color/text_primary"
-            android:textSize="16sp" />
-
-        <ImageView
-            android:id="@+id/radio_follow"
-            android:layout_width="22dp"
-            android:layout_height="22dp"
-            android:contentDescription="@null"
-            android:src="@drawable/ic_radio_on" />
-    </LinearLayout>
-
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="0.5dp"
-        android:layout_marginStart="22dp"
-        android:layout_marginEnd="22dp"
-        android:background="@color/divider" />
-
-    <LinearLayout
-        android:id="@+id/row_light"
-        android:layout_width="match_parent"
-        android:layout_height="52dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="22dp"
-        android:paddingEnd="22dp"
-        android:clickable="true"
-        android:focusable="true">
-
-        <TextView
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="浅色"
-            android:textColor="@color/text_primary"
-            android:textSize="16sp" />
-
-        <ImageView
-            android:id="@+id/radio_light"
-            android:layout_width="22dp"
-            android:layout_height="22dp"
-            android:contentDescription="@null"
-            android:src="@drawable/ic_radio_off" />
-    </LinearLayout>
-
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="0.5dp"
-        android:layout_marginStart="22dp"
-        android:layout_marginEnd="22dp"
-        android:background="@color/divider" />
-
-    <LinearLayout
-        android:id="@+id/row_dark"
-        android:layout_width="match_parent"
-        android:layout_height="52dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="22dp"
-        android:paddingEnd="22dp"
-        android:clickable="true"
-        android:focusable="true">
-
-        <TextView
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="深色"
-            android:textColor="@color/text_primary"
-            android:textSize="16sp" />
-
-        <ImageView
-            android:id="@+id/radio_dark"
-            android:layout_width="22dp"
-            android:layout_height="22dp"
-            android:contentDescription="@null"
-            android:src="@drawable/ic_radio_off" />
-    </LinearLayout>
-
-    <TextView
-        android:id="@+id/btn_dark_done"
-        android:layout_width="match_parent"
-        android:layout_height="44dp"
-        android:layout_marginStart="18dp"
-        android:layout_marginEnd="18dp"
-        android:layout_marginTop="16dp"
-        android:layout_marginBottom="20dp"
-        android:gravity="center"
-        android:background="@drawable/btn_round_blue"
-        android:text="完成"
-        android:textColor="#FFFFFF"
-        android:textSize="15sp"
-        android:textStyle="bold" />
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:background="@drawable/bg_dialog">
+    <ScrollView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_weight="1" android:scrollbars="none">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical">
+            <TextView style="@style/PanelTitle" android:text="深色模式" />
+            <LinearLayout android:id="@+id/row_follow" style="@style/ActiveRow">
+                <TextView style="@style/RowLabel" android:layout_width="0dp"
+                    android:layout_weight="1" android:text="跟随系统" />
+                <ImageView android:id="@+id/radio_follow" android:layout_width="22dp"
+                    android:layout_height="22dp" android:importantForAccessibility="no"
+                    android:src="@drawable/ic_radio_off" />
+            </LinearLayout>
+            <View style="@style/PanelDivider" />
+            <LinearLayout android:id="@+id/row_light" style="@style/ActiveRow">
+                <TextView style="@style/RowLabel" android:layout_width="0dp"
+                    android:layout_weight="1" android:text="浅色" />
+                <ImageView android:id="@+id/radio_light" android:layout_width="22dp"
+                    android:layout_height="22dp" android:importantForAccessibility="no"
+                    android:src="@drawable/ic_radio_off" />
+            </LinearLayout>
+            <View style="@style/PanelDivider" />
+            <LinearLayout android:id="@+id/row_dark" style="@style/ActiveRow">
+                <TextView style="@style/RowLabel" android:layout_width="0dp"
+                    android:layout_weight="1" android:text="深色" />
+                <ImageView android:id="@+id/radio_dark" android:layout_width="22dp"
+                    android:layout_height="22dp" android:importantForAccessibility="no"
+                    android:src="@drawable/ic_radio_off" />
+            </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
+    <com.voicecontrol.app.NeuButton android:id="@+id/btn_dark_done" style="@style/ReliefDone" android:text="完成" />
 </LinearLayout>

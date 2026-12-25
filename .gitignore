@@ -46,6 +46,7 @@ captures/
 internal-docs/ 
 
 # 录音与本机二审实验元数据不得进入公开仓库
+command-acoustics.v1
 *.wav
 *.mp3
 *.m4a

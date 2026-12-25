@@ -18,10 +18,15 @@ internal class ShortcutRecorderCapsule(private val service: VoiceControlService,
         private val control: (RecorderControl) -> Unit, private val system: (String) -> Unit) {
     private val wm = service.getSystemService(WindowManager::class.java)
     private fun dp(value: Int) = (value*service.resources.displayMetrics.density).roundToInt()
+    private val palette = ThemedActivity.applyDarkPref(service)
     private val bar = LinearLayout(service).apply {
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(4),dp(2),dp(4),dp(2))
-        background = GradientDrawable().apply { cornerRadius = dp(24).toFloat(); setColor(service.getColor(R.color.neu_bg)) }
+        background = GradientDrawable().apply {
+            cornerRadius = dp(26).toFloat()
+            setColor(palette.getColor(R.color.neu_bg))
+            setStroke(1, palette.getColor(R.color.neu_rim_hi))
+        }
         elevation = dp(3).toFloat()
     }
     private val params = WindowManager.LayoutParams(-2,-2,WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -30,27 +35,34 @@ internal class ShortcutRecorderCapsule(private val service: VoiceControlService,
         x = dp(8)
         y = (service.shortcutScreenSize().second * .72f).roundToInt()
     }
+    private fun Button.tone(ink: Int, surface: Int) {
+        setTextColor(palette.getColor(ink))
+        background = RippleDrawable(ColorStateList.valueOf(palette.getColor(R.color.press_wash)),
+            GradientDrawable().apply {
+                cornerRadius = dp(24).toFloat()
+                setColor(palette.getColor(surface))
+            }, null)
+    }
+
     private fun button(primary: Boolean = false) = Button(service).apply {
         textSize = 14f
         isAllCaps = false
         minWidth = 0
-        minimumWidth = 0
-        minimumHeight = dp(46)
-        minHeight = dp(46)
-        setPadding(dp(8),0,dp(8),0)
-        setTextColor(service.getColor(if (primary) R.color.session_tint_text else R.color.text_primary))
-        background = RippleDrawable(ColorStateList.valueOf(0x26888888), GradientDrawable().apply {
-            cornerRadius = dp(22).toFloat()
-            setColor(service.getColor(if (primary) R.color.session_tint_surface else R.color.neu_bg))
-        },null)
-        stateListAnimator = null
+        minimumWidth = dp(48)
+        minimumHeight = dp(48)
+        minHeight = dp(48)
+        setPadding(dp(8), 0, dp(8), 0)
+        if (primary) tone(R.color.session_tint_text, R.color.session_tint_surface)
+        else tone(R.color.text_primary, R.color.neu_bg)
+        stateListAnimator = android.animation.AnimatorInflater.loadStateListAnimator(context, R.animator.press_icon)
         bar.addView(this)
     }
-    private val grip = button()
+    private val grip = button().apply { stateListAnimator = null }
     private val pause = button()
     private val precision = button()
     private val finish = button(true)
     private var state = RecorderPhase.READY
+    private var lastStyle: RecorderPhase? = null
     init {
         bar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             if (bar.isAttachedToWindow) {
@@ -111,7 +123,8 @@ internal class ShortcutRecorderCapsule(private val service: VoiceControlService,
     fun update(s: RecorderPhase, count: Int) {
         state = s
         val ready = s == RecorderPhase.READY
-        grip.text = if (ready) "准备示范" else "⋮ $count 步"
+        val label = if (ready) "准备示范" else "⋮ $count 步"
+        if (grip.text != label) grip.text = label
         grip.contentDescription = "已录 $count 步，拖动移动，点按系统操作"
         pause.visibility = if (ready) android.view.View.GONE else android.view.View.VISIBLE
         pause.text = if (s == RecorderPhase.PAUSED) "继续" else "暂停"
@@ -123,6 +136,22 @@ internal class ShortcutRecorderCapsule(private val service: VoiceControlService,
         }
         precision.contentDescription = if (s == RecorderPhase.NATIVE) "开启精准手势" else precision.text
         precision.isEnabled = s != RecorderPhase.PAUSED
+        // 采集与代执行之间保持同一提示，避免每一笔都重绘按钮或改变命中位置。
+        val style = when (s) {
+            RecorderPhase.CAPTURING, RecorderPhase.RELAYING -> RecorderPhase.ARMED
+            else -> s
+        }
+        if (style != lastStyle) {
+            lastStyle = style
+            when (style) {
+                RecorderPhase.READY -> precision.tone(R.color.shortcut_discard_text, R.color.shortcut_discard_surface)
+                RecorderPhase.ARMED -> precision.tone(android.R.color.white, R.color.button_blue)
+                else -> precision.tone(R.color.text_primary, R.color.neu_bg)
+            }
+            precision.alpha = if (s == RecorderPhase.PAUSED) .5f else 1f
+            if (s == RecorderPhase.PAUSED) pause.tone(R.color.session_notice_text, R.color.session_notice_surface)
+            else pause.tone(R.color.text_primary, R.color.neu_bg)
+        }
         finish.text = if (ready) "开始录制" else "完成"
         finish.contentDescription = if (ready) "开始录制" else "完成录制"
 

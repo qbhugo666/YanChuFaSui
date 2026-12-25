@@ -109,7 +109,7 @@ class AudioDecisionRoutingTest {
         assertFalse(result.dispatched)
         assertEquals("按声音改判", AudioDecisionRouting.displayLabel("已纠正"))
         assertEquals("已修改为降低音量", AudioDecisionRouting.displayLabel("已纠正",
-            "候选=volume_up；二审改为=volume_down；结果=⚠️ 已是最低音量"))
+            "候选=volume_up；二审改为=volume_down；结果=已是最低音量"))
         assertEquals("已修改为增加音量", AudioDecisionRouting.displayLabel("按声音改为增加音量"))
         assertEquals("按声音改判", AudioDecisionRouting.displayLabel("已纠正", "二审=dec；未采纳"))
         assertEquals("已复核一致", AudioDecisionRouting.displayLabel("已复核一致"))
@@ -120,12 +120,12 @@ class AudioDecisionRoutingTest {
         val result = AudioDecisionRouting.dispatchVolume("增加音量", productionMatch("增加音量"),
             true, outcome("dec"), false) { calls.add(it); true }
         assertEquals(listOf("volume_up"), calls)
-        assertEquals("→ 增加音量 ✅ 已执行", AudioDecisionRouting.volumeResultText(result, null))
-        assertEquals("⚡ 执行：增加音量", AudioDecisionRouting.volumeBarText(result, null))
-        assertEquals("→ 增加音量 · ⚠️ 已达安全音量上限（80%），不再增大",
-            AudioDecisionRouting.volumeResultText(result, "⚠️ 已达安全音量上限（80%），不再增大"))
-        assertEquals("⚡ 执行：增加音量 · ⚠️ 已达安全音量上限（80%），不再增大",
-            AudioDecisionRouting.volumeBarText(result, "⚠️ 已达安全音量上限（80%），不再增大"))
+        assertEquals("→ 增加音量", AudioDecisionRouting.volumeResultText(result, null))
+        assertEquals("增加音量", AudioDecisionRouting.volumeBarText(result, null))
+        assertEquals("→ 增加音量（已达 80% 音量保护上限）",
+            AudioDecisionRouting.volumeResultText(result, FeedbackText.VOLUME_PROTECTION))
+        assertEquals("已达 80% 音量保护上限",
+            AudioDecisionRouting.volumeBarText(result, FeedbackText.VOLUME_PROTECTION))
     }
 
     @Test fun `残缺句按声音降低_最低提示仍包含实际派发方向`() {
@@ -136,11 +136,11 @@ class AudioDecisionRoutingTest {
         }
         assertEquals(listOf("volume_down"), calls)
         assertEquals("已修改为降低音量", result.resolution.label)
-        assertEquals("→ 降低音量 · ⚠️ 已是最低音量",
-            AudioDecisionRouting.volumeResultText(result, "⚠️ 已是最低音量"))
-        assertEquals("⚡ 执行：降低音量", AudioDecisionRouting.volumeBarText(result, null))
-        assertEquals("⚡ 执行：降低音量 · ⚠️ 已是最低音量",
-            AudioDecisionRouting.volumeBarText(result, "⚠️ 已是最低音量"))
+        assertEquals("→ 降低音量（音量已达下限）",
+            AudioDecisionRouting.volumeResultText(result, "音量已达下限"))
+        assertEquals("降低音量", AudioDecisionRouting.volumeBarText(result, null))
+        assertEquals("音量已达下限",
+            AudioDecisionRouting.volumeBarText(result, "音量已达下限"))
     }
 
     @Test fun `音量派发被拒绝_不把残留提示显示成成功或另一个方向`() {
@@ -153,9 +153,9 @@ class AudioDecisionRoutingTest {
             }
             assertEquals(listOf(match.action), calls)
             assertEquals("→ $text（未执行）",
-                AudioDecisionRouting.volumeResultText(result, "⚠️ 已是最低音量"))
-            assertEquals("🎤 $text（未执行）",
-                AudioDecisionRouting.volumeBarText(result, "⚠️ 已是最低音量"))
+                AudioDecisionRouting.volumeResultText(result, "音量已达下限"))
+            assertEquals("音量未调整",
+                AudioDecisionRouting.volumeBarText(result, "音量已达下限"))
         }
     }
 }

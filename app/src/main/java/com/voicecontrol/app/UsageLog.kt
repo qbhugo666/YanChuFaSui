@@ -10,10 +10,10 @@ import java.util.Locale
 
 /**
  * 使用记录（v0.31.0）：由 SessionState.lastMatch 的自定义 setter 中央挂钩——
- * 一处改动捕获全部命令执行结果（成功✅/失败/提示），零散布点。
+ * 一处改动捕获全部命令执行结果（成功/失败/提示），零散布点。
  * v0.57.0：记录识别原文（机器听到的话）——handleRecognized 开头 appendHeard() 建条，
  * 之后本句触发的 lastMatch 赋值自动关联进同一条；未触发任何操作的句子（语气词/未命中）
- * text 留空，使用记录页显示「未触发操作」。这样每句话「听到什么 → 做了什么」都能对上，
+ * text 留空，使用记录页标记「未识别指令」。这样每句话「听到什么 → 做了什么」都能对上，
  * 误识别（说了 A 被听成 B）一眼可查。
  * v0.58（2026-09-28 M4/M5）：条目带 uid（sessionId+句序，识别线程生成）——二审摘要
  * 按 uid 关联而非按文本匹配（同一句连说两遍不再串条目）；decisionLabel 存用户可读的
@@ -134,11 +134,16 @@ object UsageLog {
         persist(immediate = true) // 执行动作前先留住原文，即使随后异常也有现场。
     }
 
-    @Synchronized fun append(text: String) {
+    fun append(text: String) = appendResult(text, linkHeard = true)
+
+    /** 计时器、上次会话结束等独立事件没有发起句，不能填入刚才没听懂的那一行。 */
+    fun appendEvent(text: String) = appendResult(text, linkHeard = false)
+
+    @Synchronized private fun appendResult(text: String, linkHeard: Boolean) {
         if (text.isBlank()) return
         prune()
         val last = entries.lastOrNull()
-        if (last != null && last.heard.isNotBlank() && last.text.isBlank()) {
+        if (linkHeard && last != null && last.heard.isNotBlank() && last.text.isBlank()) {
             // 本句识别已建条 → 执行结果关联进去
             entries[entries.size - 1] = last.copy(text = text)
         } else {

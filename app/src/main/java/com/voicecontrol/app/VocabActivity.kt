@@ -1,18 +1,14 @@
 package com.voicecontrol.app
 
-import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
-import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
-import android.widget.Button
 import android.widget.EditText
-import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 
@@ -24,6 +20,8 @@ import android.widget.Toast
  */
 class VocabActivity : ThemedActivity() {
 
+    private var activeInput: EditText? = null
+    private lateinit var personalList: PersonalList
     private val handler = Handler(Looper.getMainLooper())
 
     // 轮询语音捕获结果（录入会话把识别原文写进 VoiceService.lastCaptured）
@@ -31,7 +29,13 @@ class VocabActivity : ThemedActivity() {
         override fun run() {
             VoiceService.lastCaptured?.let { captured ->
                 VoiceService.lastCaptured = null
-                showAddDialog(captured)
+                val field = activeInput
+                if (field == null) {
+                    showAddDialog(captured)
+                } else if (field.text.isEmpty()) {
+                    field.setText(captured)
+                    field.setSelection(field.length())
+                }
                 return
             }
             handler.postDelayed(this, 400)
@@ -44,7 +48,10 @@ class VocabActivity : ThemedActivity() {
 
         findViewById<View>(R.id.btn_back).setOnClickListener { finish() }
         findViewById<View>(R.id.btn_add).setOnClickListener { startCapture() }
-        render()
+        personalList = PersonalList(findViewById(R.id.vocab_container), findViewById(R.id.list_empty)) { phrase ->
+            CustomVocab.remove(this, phrase)
+            render()
+        }
     }
 
     override fun onResume() {
@@ -60,6 +67,7 @@ class VocabActivity : ThemedActivity() {
 
     /** 语音录入：武装捕获标志并启动正常会话（安全链全在），第一句识别原文带回弹窗 */
     private fun startCapture(preFill: String = "") {
+        handler.removeCallbacks(capturePoll)
         VoiceService.lastCaptured = null
         VoiceService.captureArmed = true
         showAddDialog(preFill)
@@ -89,6 +97,13 @@ class VocabActivity : ThemedActivity() {
             .create()
         dialog.show()
         val input = dialog.findViewById<EditText>(R.id.et_vocab_word)!!
+        activeInput = input
+        dialog.setOnDismissListener {
+            if (activeInput === input) {
+                activeInput = null
+                handler.removeCallbacks(capturePoll)
+            }
+        }
         input.setText(preFill)
         val hint = dialog.findViewById<TextView>(R.id.tv_vocab_hint)!!
         // 2026-10-23：词表在本次弹窗内固定，首次需要撞词检查时加载一次。
@@ -107,7 +122,7 @@ class VocabActivity : ThemedActivity() {
                     "与指令「$cmd」发音相近，会影响控制，请更换"
                 }
             }
-            hint.text = err ?: (if (input.text.length >= CustomVocab.MIN_LEN) "✓ 可保存" else "")
+            hint.text = err ?: (if (input.text.length >= CustomVocab.MIN_LEN) "可保存" else "")
             dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = err == null
         }
         input.addTextChangedListener(object : TextWatcher {
@@ -129,56 +144,6 @@ class VocabActivity : ThemedActivity() {
     }
 
     private fun render() {
-        val container = findViewById<LinearLayout>(R.id.vocab_container)
-        container.removeAllViews()
-        val dp = { v: Int -> (v * resources.displayMetrics.density + 0.5f).toInt() }
-        val words = CustomVocab.all(this)
-
-        if (words.isEmpty()) {
-            container.addView(TextView(this).apply {
-                text = "暂无词条\n点击右上角「添加」，说人名或地名即可（同音错字可手动更正）"
-                textSize = 14f
-                setTextColor(getColor(R.color.text_secondary))
-                setPadding(dp(4), dp(24), dp(4), 0)
-            })
-            return
-        }
-
-        words.forEach { w ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(14), dp(12), dp(14), dp(12))
-                background = getDrawable(R.drawable.bg_card)
-                isClickable = true
-                isFocusable = true
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(10) }
-                setOnClickListener {
-                    AlertDialog.Builder(this@VocabActivity)
-                        .setTitle("删除常用词？")
-                        .setMessage("「$w」\n删除后下次会话起不再优先识别")
-                        .setPositiveButton("删除") { _, _ ->
-                            CustomVocab.remove(this@VocabActivity, w)
-                            render()
-                        }
-                        .setNegativeButton("取消", null)
-                        .show()
-                }
-                addView(TextView(this@VocabActivity).apply {
-                    text = w
-                    textSize = 16f
-                    setTextColor(getColor(R.color.text_primary))
-                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                })
-                addView(TextView(this@VocabActivity).apply {
-                    text = "点击删除"
-                    textSize = 12f
-                    setTextColor(getColor(R.color.text_secondary))
-                })
-            }
-            container.addView(row)
-        }
+        personalList.submit(CustomVocab.all(this).map { PersonalList.Item(it) })
     }
 }

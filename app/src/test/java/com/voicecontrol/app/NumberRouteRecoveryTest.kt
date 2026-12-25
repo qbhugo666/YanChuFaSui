@@ -94,8 +94,97 @@ class NumberRouteRecoveryTest {
         val directory = file("_test/m6/number_acoustic_v3/out/pair4_10/replay_final2.json").parentFile!!
         val destination = requireNotNull(directory.canonicalFile.parentFile?.parentFile?.parentFile)
             .resolve("number_route_recovery")
-        replayCandidate(directory.resolve("replay_final2.json"),directory.resolve("full_final2.json"),
-            destination.resolve("candidate_development_v2.json"))
+        // 旧文件的 plan 与 pair 必须配套。先独立重放现在的生产链，再逐项对照原档。
+        val input = directory.resolve("replay_final2.json")
+        val archived = directory.resolve("full_final2.json")
+        val originalHash = SpeechAudit.digest(archived.readBytes())
+        val fresh = File.createTempFile("number-current-", ".json")
+        try {
+            NumberPairReplayTest().replayTo(input, fresh)
+            comparePlans(archived, fresh)
+            replayCandidate(input, fresh, destination.resolve("candidate_development_v2.json"))
+            assertEquals(originalHash, SpeechAudit.digest(archived.readBytes()))
+        } finally {
+            fresh.delete()
+        }
+    }
+
+    private fun comparePlans(archived: File, current: File) {
+        val old = JSONArray(archived.readText())
+        val now = JSONArray(current.readText())
+        assertEquals(old.length(), now.length())
+        val changes = mutableMapOf<String, Int>()
+        val blockedRepeats = mutableMapOf<String, Int>()
+        for (i in 0 until now.length()) {
+            val a = old.getJSONObject(i)
+            val b = now.getJSONObject(i)
+            for (key in listOf("case_id", "count", "text_status", "asr_text", "text_expected"))
+                assertEquals(key, a.get(key), b.get(key))
+            val previous = a.getString("plan")
+            val next = b.getString("plan")
+            val caseId = b.getString("case_id")
+            if (caseId in ambiguousRepeatClips) {
+                assertEquals("重复四次", b.getString("text_expected"))
+                assertEquals(ambiguousRepeatClips.getValue(caseId), b.getString("asr_text"))
+                assertEquals("Repeat", previous)
+                assertEquals("IgnoreNumber", next)
+                for (side in listOf("off", "current", "pair")) {
+                    val outcome = b.getJSONObject("results").getJSONObject(side)
+                    assertEquals(caseId, "no_action", outcome.getString("final"))
+                    assertEquals(caseId, 0, outcome.getInt("dispatch_count"))
+                }
+                blockedRepeats[caseId] = blockedRepeats.getOrDefault(caseId, 0) + 1
+                continue
+            }
+            if (b.getString("text_expected").startsWith("不")) {
+                assertFalse(b.getString("asr_text"), next == "TapNumber" || next == "LongPressNumber")
+            }
+            if (previous == next) continue
+            val heard = b.getString("asr_text")
+            val expected = b.getString("text_expected")
+            val count = b.getInt("count")
+            val result = b.getJSONObject("results").getJSONObject("off")
+            val action = result.getString("final")
+            val number = CommandRouting.extractTapNumber(expected)
+            when (next) {
+                "TapNumber" -> {
+                    assertEquals("TapText", previous)
+                    assertTrue(expected, expected.startsWith("点击") && number != null && number in 1..count)
+                    assertEquals(heard, "TapNumber:$number", action)
+                }
+                "LongPressNumber" -> {
+                    assertEquals("TapText", previous)
+                    val hold = requireNotNull(CommandRouting.extractLongPressNumber(expected))
+                    assertTrue(hold in 1..count)
+                    assertEquals(heard, "LongPressNumber:$hold", action)
+                }
+                "IgnoreNumber" -> {
+                    assertTrue(heard, expected.startsWith("不") || expected == "四点十分" ||
+                        (heard == "点几是" && expected == "点击四") ||
+                        (expected.startsWith("点击") && number != null && number > count && count > 0))
+                    assertEquals(heard, 0, result.getInt("dispatch_count"))
+                }
+                "TapText" -> {
+                    assertEquals("TapNumber", previous)
+                    assertEquals("点击是", heard)
+                    assertEquals(if (b.getString("text_status") == "DISPATCHED") "tap_text" else "no_action", action)
+                }
+                else -> fail("Unexpected route change $heard $previous -> $next")
+            }
+            val change = when {
+                next == "IgnoreNumber" && expected.startsWith("不") -> "DeniedNumber"
+                next == "IgnoreNumber" && heard == "点几是" -> "UncertainNumber"
+                next == "IgnoreNumber" && expected == "四点十分" -> "TimeOfDay"
+                else -> next
+            }
+            changes[change] = changes.getOrDefault(change, 0) + 1
+        }
+        assertEquals(ambiguousRepeatClips.mapValues { 4 * 4 }, blockedRepeats)
+        // 47 条包含可辨认否定或残缺前缀的编号句，逐一覆盖四种数量和四种文字点击结果。
+        // 另有 80 种组合的号码超出当前范围，不能和否定句互相抵消。
+        assertEquals(mapOf("TapNumber" to 232, "LongPressNumber" to 144,
+            "DeniedNumber" to 47 * 4 * 4, "IgnoreNumber" to 80, "UncertainNumber" to 3 * 4,
+            "TimeOfDay" to 12 * 4 * 4, "TapText" to 36), changes)
     }
 
     @Test fun frozenIndependentFullReplay() {

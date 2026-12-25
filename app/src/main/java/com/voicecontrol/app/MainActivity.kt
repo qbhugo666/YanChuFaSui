@@ -63,6 +63,7 @@ class MainActivity : ThemedActivity() {
     private lateinit var heroIdle: View
     private lateinit var heroStatus: View
     private var renderedIdle: Boolean? = null
+    private lateinit var gear: SettingsGear
     private lateinit var heroLogo: LogoCircleView   // 未启动卡的圆形（v0.55.6 水波涟漪载体）
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -77,23 +78,6 @@ class MainActivity : ThemedActivity() {
         // 英雄区双态
         heroIdle = findViewById(R.id.hero_idle)
         heroStatus = findViewById(R.id.hero_status)
-
-        // v0.56.4：双态英雄卡高度对齐。状态卡多一颗「结束」按钮，天然比未启动卡高一截，
-        // 切换瞬间卡片会跳一下。首次布局后按较高一态给两卡定高（按像素定，随系统字号自适应，
-        // 以后改文案也不影响）
-        heroIdle.post {
-            val w = heroIdle.width
-            if (w <= 0) return@post
-            heroStatus.measure(
-                View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-            )
-            val h = maxOf(heroIdle.height, heroStatus.measuredHeight)
-            heroIdle.layoutParams.height = h
-            heroStatus.layoutParams.height = h
-            heroIdle.requestLayout()
-            heroStatus.requestLayout()
-        }
 
         // 未启动态：点击开始会话
         heroIdle.setOnClickListener {
@@ -120,16 +104,10 @@ class MainActivity : ThemedActivity() {
 
         findViewById<View>(R.id.tv_support).setOnClickListener { showSupportDialog() }
 
-        // 设置齿轮 → 设置页（v0.56.20：点下有反应——水波纹（XML 背景）+ 齿轮转 30° + 震动确认，
-        // 140ms 后再跳转，让转动能被看见；与深色模式行的延迟生效同款手法）
-        val gear = findViewById<ImageView>(R.id.btn_settings)
+        gear = findViewById(R.id.btn_settings)
         gear.setOnClickListener {
             vibrateFeedback()
-            gear.animate().rotation(gear.rotation + 30f).setDuration(220L)
-                .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                startActivity(Intent(this, SettingsActivity::class.java))
-            }, 140L)
+            gear.open { startActivity(Intent(this, SettingsActivity::class.java)) }
         }
 
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -162,24 +140,54 @@ class MainActivity : ThemedActivity() {
 
     override fun onStart() {
         super.onStart()
-        handler.post(statusPoll)
+        statusPoll.run()
+    }
+
+    override fun onPause() {
+        gear.resetMotion()
+        super.onPause()
     }
 
     override fun onStop() {
         super.onStop()
         handler.removeCallbacks(statusPoll)
+        heroLogo.stopWaitingRipple()
     }
 
     /** 2026-10-03 用户要求移除命令完成展示；只在会话开始/结束时切卡。 */
     private fun renderSessionCard(p: SessionState.Phase) {
         val idle = p == SessionState.Phase.IDLE
         if (renderedIdle == idle) return
+        val changing = renderedIdle != null
         renderedIdle = idle
-        heroIdle.visibility = if (idle) View.VISIBLE else View.GONE
-        heroStatus.visibility = if (idle) View.GONE else View.VISIBLE
-        if (idle) return
-        // 会话建立后结束启动等待涟漪，卡片保持「正在聆听」。
-        heroLogo.stopWaitingRipple()
+
+        val outgoing = if (idle) heroStatus else heroIdle
+        val incoming = if (idle) heroIdle else heroStatus
+        // 两个状态共用同样大小的卡片。标志从原位移动，按钮和触控区域不跟着偏移。
+        val listeningLogo = findViewById<View>(R.id.iv_status_logo)
+        val from = if (idle) listeningLogo else heroLogo
+        val to = if (idle) heroLogo else listeningLogo
+        val travel = from.y - to.top
+        from.animate().cancel()
+        outgoing.visibility = View.INVISIBLE
+        incoming.visibility = View.VISIBLE
+        val play = changing && incoming.isLaidOut && incoming.isShown && motionEnabled()
+        val title = findViewById<View>(if (idle) R.id.tv_idle_title else R.id.tv_status_title)
+        // 标志保持可见，文字从新位置淡入，旧位置不遮挡下方的结束键。
+        for (part in listOf(to, title)) {
+            part.animate().cancel()
+            part.translationY = if (play && part === to) travel else 0f
+            part.alpha = if (play && part === title) 0f else 1f
+            if (play) {
+                val delay = if (!idle && part === title) 65L else 0L
+                part.animate().translationY(0f).alpha(1f).setStartDelay(delay).setDuration(230L - delay)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator(1.8f)).start()
+            }
+        }
+        if (!idle) {
+            heroLogo.stopWaitingRipple()
+            findViewById<View>(R.id.btn_end_session).revealContent(play)
+        }
     }
 
     /** 触感反馈（v0.55.10）：点「开始控制」时短震一下，跟随设置页「震动反馈」开关（与 VoiceService 执行指令震感同参数） */
@@ -195,7 +203,8 @@ class MainActivity : ThemedActivity() {
     }
 
     /** 点「开始会话」入口：录音权限 → 无障碍自检 → 静默自愈/弹引导 → 开会话 */
-    private fun tryStartSession() {        heroLogo.startWaitingRipple()   // v0.55.6：水波涟漪=启动等待中，会话建立（renderSessionCard 切卡）即停
+    private fun tryStartSession() {
+        heroLogo.startWaitingRipple()   // v0.55.6：水波涟漪=启动等待中，会话建立（renderSessionCard 切卡）即停
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), PERMISSION_REQUEST)
             heroLogo.stopWaitingRipple()
@@ -256,7 +265,7 @@ class MainActivity : ThemedActivity() {
             android.widget.Toast.makeText(this, "已跳过：无障碍可能被系统自动关闭", android.widget.Toast.LENGTH_LONG).show()
         }
 
-        dialog.show()
+        dialog.showPanel()
         val dm = resources.displayMetrics
         dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
         dialog.window?.setLayout((dm.widthPixels * 0.82).toInt(), android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -427,16 +436,19 @@ class MainActivity : ThemedActivity() {
         ),
         "文字输入" to listOf(
             "输入" to "说出接下来要写的内容，停顿后自动填入输入框",
-            "把 A 改成 B" to "直接修改输入框中的文字，也可以说「把你好的好改成薅羊毛的薅」",
+            "把 A 改成 B" to "改词或改一个字，如「把严改成发炎的炎」",
             "光标左移 / 光标右移" to "移动输入框中的光标位置",
             "向上移动五个光标" to "往前移动五个字。向下往后移，每次最多 50 个字",
-            "删除" to "删除光标前的一个字",
-            "清空输入框" to "清空输入框中的全部文字",
+            "删除 / 删除五个" to "从光标往前删，单次最多 50 个字",
+            "清空" to "清除输入框的全部文字，也可以说「清空输入框」",
         ),
         "编号与网格" to listOf(
             "显示编号" to "为可点击元素标注数字，说「点击 5」即可点击对应元素",
-            "显示网格" to "将屏幕划分为网格，说「点击 5」点击对应格子",
-            "退回" to "网格放大后返回上一级网格",
+            "增加 5 / 降低 5" to "5 是滑块旁的编号。每说一次调一小格，也可以说「5 号调高」",
+            "显示网格" to "默认 12 格。说「第八格」，再说「第二格」，就在第八格里继续细分",
+            "轻点 / 点击二" to "「轻点」点当前网格的中心。「点击二」点第 2 格的中心",
+            "显示密集网格" to "直接显示 40 格。说「网格密一点」加密，「网格稀一点」减少格数",
+            "显示四列六行网格" to "行数列数可换。说「退回」回到上一层，「隐藏网格」收起",
             "隐藏显示" to "关闭编号或网格显示",
         ),
         "长按操作" to listOf(
@@ -455,7 +467,8 @@ class MainActivity : ThemedActivity() {
             "支持日常口语说法" to "如「上滑」「左滑」与正式命令均可识别",
             "同音字自动纠正" to "如说「华动」将自动识别为「滑动」",
             "安静环境识别更准确" to "媒体外放声音可能干扰识别效果",
-            "会话时长" to "在设置中选择连续使用或自定义确认时间。分段前 20 秒会提醒你说「继续」，每次会话最多 25 分钟。",
+            "会话时长" to if (BuildConfig.DEBUG) "中途提醒说「继续」。最后 20 秒可说「重置」，重新计时 25 分钟。"
+                else "每轮最多 25 分钟。中途提醒说「继续」。",
         ),
     )
 
@@ -467,39 +480,14 @@ class MainActivity : ThemedActivity() {
         dialog.setCancelable(true)
         dialog.setCanceledOnTouchOutside(true)
 
-        val container = dialog.findViewById<LinearLayout>(R.id.help_container)
-        val dp = { v: Int -> (v * resources.displayMetrics.density + 0.5f).toInt() }
-        helpSections.forEach { (section, rows) ->
-            container.addView(TextView(this).apply {
-                text = section
-                textSize = 13f
-                setTextColor(getColor(R.color.text_secondary))
-                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-                setPadding(dp(2), dp(14), dp(2), dp(4))
-            })
-            rows.forEach { (cmd, desc) ->
-                container.addView(TextView(this).apply {
-                    text = cmd
-                    textSize = 15f
-                    setTextColor(getColor(R.color.text_primary))
-                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
-                    setPadding(dp(2), dp(5), dp(2), 0)
-                })
-                container.addView(TextView(this).apply {
-                    text = desc
-                    textSize = 13.5f
-                    setTextColor(getColor(R.color.text_secondary))
-                    setPadding(dp(14), dp(1), dp(2), dp(2))
-                })
-            }
-        }
-
+        CommandGuide(dialog, helpSections)
         dialog.findViewById<View>(R.id.btn_help_done).setOnClickListener { dialog.dismiss() }
 
-        dialog.show()
+        dialog.showPanel()
         val dm = resources.displayMetrics
         dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
-        dialog.window?.setLayout((dm.widthPixels * 0.88).toInt(), (dm.heightPixels * 0.72).toInt())
+        dialog.window?.setLayout(minOf((dm.widthPixels * 0.92).toInt(), (dm.density * 540).toInt()),
+            (dm.heightPixels * 0.80).toInt())
     }
 
     // ===== 支持作者（v0.55.14：爱发电 + 微信 + 支付宝 三通道卡片，主界面零新增元素） =====
@@ -523,7 +511,7 @@ class MainActivity : ThemedActivity() {
         dialog.findViewById<ImageView>(R.id.qr_alipay).setOnClickListener {
             showQrFullscreen(R.drawable.support_qr_alipay)
         }
-        dialog.show()
+        dialog.showPanel()
         dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
         // v0.56.15：窗口必须全屏 + 关掉系统压暗——此前窗口 88%x82%，窗口内自绘遮罩与
         // 窗口外系统压暗叠加，屏幕中央会叠出一块更黑的矩形（用户实机反馈）
@@ -555,7 +543,7 @@ class MainActivity : ThemedActivity() {
         dialog.setCancelable(true)
         dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
         dialog.window?.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
-        dialog.show()
+        dialog.showPanel()
     }
 
     /** 全屏查看器长按 → 底部操作菜单：保存到相册 / 取消 */
@@ -572,7 +560,7 @@ class MainActivity : ThemedActivity() {
             saveQrToGallery(resId); dialog.dismiss()
         }
         dialog.findViewById<View>(R.id.btn_sheet_cancel).setOnClickListener { dialog.dismiss() }
-        dialog.show()
+        dialog.showPanel()
     }
 
     /** 长按收款码保存到相册（Pictures/言出法随；Android 10+ MediaStore 免存储权限，失败弹提示不静默） */

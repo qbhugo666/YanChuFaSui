@@ -6,6 +6,14 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 
+// 历史记录仅记 Repeat 类别，不核对次数。下列三条原话均为四次，旧逻辑分别猜成一、十、十。
+// 冻结数据不动，两个回放入口均须逐条验证不再派发。
+internal val ambiguousRepeatClips = mapOf(
+    "pair-final2-0123-low" to "重复诗词",
+    "pair-final2-0123-noise7" to "重复狮词",
+    "pair-final2-0123-onset90" to "农夫狮子",
+)
+
 /** 4/10实验沿完整当前ON；只调用生产策略，答案仅写出供评分。 */
 class NumberPairReplayTest {
     private fun file(path:String)=OptionalExperimentFiles.requireFile(path)
@@ -93,11 +101,18 @@ class NumberPairReplayTest {
                                 corrected=result.correction!=null
                                 if (result.dispatched) final="TapNumber:${result.number}"
                             }
+                            is CommandRouting.Decision.LongPressNumber -> {
+                                if (plan.number in 1..count) {
+                                    final = "LongPressNumber:${plan.number}"
+                                    calls.add(final)
+                                }
+                            }
                             is CommandRouting.Decision.DispatchCommand->dispatchMatch(plan.match)
                             is CommandRouting.Decision.TapText,is CommandRouting.Decision.NoMatch->{
                                 val tap=if (plan is CommandRouting.Decision.TapText) status else SilentCommandRecovery.TextTapStatus.NOT_ATTEMPTED
                                 if (tap==SilentCommandRecovery.TextTapStatus.DISPATCHED) { final="tap_text";calls.add(final) }
-                                else {
+                                // 生产 SpokenTargetRouting 对显式点名的文字不再改猜其他动作。
+                                else if (plan !is CommandRouting.Decision.TapText || !CommandRouting.isExplicitTextTap(text)) {
                                     val fuzzy=matcher.matchFuzzyDetailed(text)
                                     val restored=if (suffix) NumberSuffixRecovery().attempt(plan,text,tap,fuzzy,matcher,
                                         labelsVisible=count>0,gridShowing=false,request=req,live=live.copy(enabled=enabled),
@@ -129,7 +144,7 @@ class NumberPairReplayTest {
                                     }
                                 }
                             }
-                            is CommandRouting.Decision.Ambiguous->Unit
+                            is CommandRouting.Decision.Ambiguous, CommandRouting.Decision.IgnoreNumber->Unit
                             else->{final=plan.javaClass.simpleName;calls.add(final)}
                         }
                         assertTrue("multiple dispatches $uid",calls.size<=1)

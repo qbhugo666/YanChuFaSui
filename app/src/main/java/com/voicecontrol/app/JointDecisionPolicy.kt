@@ -34,7 +34,9 @@ internal object JointDecisionPolicy {
         is CommandRouting.Decision.GridLongPress, is CommandRouting.Decision.LongPressNumber,
         is CommandRouting.Decision.LongPressText, is CommandRouting.Decision.TapText,
         is CommandRouting.Decision.TextEdit, is CommandRouting.Decision.Repeat -> null
-        is CommandRouting.Decision.GridZoom, is CommandRouting.Decision.Ambiguous,
+        CommandRouting.Decision.IgnoreNumber, CommandRouting.Decision.IgnoreAdjustment,
+        is CommandRouting.Decision.AdjustSlider, is CommandRouting.Decision.LayoutGrid,
+        is CommandRouting.Decision.GridZoom, CommandRouting.Decision.IgnoreGridNumber, is CommandRouting.Decision.Ambiguous,
         is CommandRouting.Decision.NoMatch -> null
         null -> null
     }

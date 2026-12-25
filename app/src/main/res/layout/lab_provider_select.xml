@@ -1,0 +1,24 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/lab_target" android:orientation="vertical"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone">
+    <TextView style="@style/PanelNote" android:text="@string/lab_service_name" android:labelFor="@id/lab_vendor" />
+    <Spinner android:id="@+id/lab_vendor" android:layout_width="match_parent" android:layout_height="52dp"
+        android:spinnerMode="dropdown" android:saveEnabled="false" />
+    <LinearLayout android:id="@+id/lab_custom" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="vertical" android:visibility="gone">
+        <TextView style="@style/PanelNote" android:text="@string/lab_endpoint" />
+        <EditText android:id="@+id/lab_endpoint" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="6dp" android:minHeight="50dp"
+            android:background="@drawable/bg_input" android:padding="12dp" android:maxLength="385"
+            android:hint="@string/lab_url_hint" android:textColor="@color/text_primary" android:textSize="15sp"
+            android:textColorHint="@color/panel_note" android:inputType="textUri|textNoSuggestions"
+            android:importantForAutofill="no" android:saveEnabled="false" android:singleLine="true" />
+    </LinearLayout>
+    <TextView style="@style/PanelNote" android:text="@string/lab_model_name" />
+    <EditText android:id="@+id/lab_model" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:layout_marginTop="6dp" android:minHeight="50dp"
+        android:background="@drawable/bg_input" android:padding="12dp" android:maxLength="121"
+        android:hint="@string/lab_model_hint" android:textColor="@color/text_primary" android:textSize="15sp"
+        android:textColorHint="@color/panel_note" android:inputType="textNoSuggestions"
+        android:importantForAutofill="no" android:saveEnabled="false" android:singleLine="true" />
+</LinearLayout>

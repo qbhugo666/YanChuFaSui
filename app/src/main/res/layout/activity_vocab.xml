@@ -1,74 +1,35 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- 常用词页 v0.42.0：个人热词列表 + 语音录入添加（识别原文预填可编辑），保存后下次会话生效 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:background="@color/page_bg"
-    android:paddingStart="20dp"
-    android:paddingEnd="20dp">
-
-    <!-- 顶栏 -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <ImageView
-            android:id="@+id/btn_back"
-            android:layout_width="24dp"
-            android:layout_height="24dp"
-            android:contentDescription="返回"
-            android:src="@drawable/ic_back"
-            android:clickable="true"
-            android:focusable="true" />
-
-        <TextView
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:layout_marginStart="12dp"
-            android:text="个人词典"
-            android:textColor="@color/text_primary"
-            android:textSize="20sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/btn_add"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:padding="6dp"
-            android:text="添加"
-            android:textColor="@color/accent_blue"
-            android:textSize="14sp"
-            android:background="?android:attr/selectableItemBackground"
-            android:clickable="true"
-            android:focusable="true" />
+    style="@style/PageRoot">
+    <LinearLayout style="@style/PageHeader">
+        <ImageView android:id="@+id/btn_back" style="@style/HeaderBack" />
+        <TextView style="@style/PageTitle" android:text="个人词典" />
     </LinearLayout>
-
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:paddingStart="4dp"
-        android:layout_marginTop="4dp"
-        android:text="把人名、地名等加入个人词典，说话时优先识别成这些字（如黄信豪）。保存于下次会话生效。点击条目可删除。"
-        android:textColor="@color/text_secondary"
-        android:textSize="12sp" />
-
-    <ScrollView
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:layout_marginTop="12dp"
-        android:scrollbars="none"
-        android:overScrollMode="never">
-
-        <LinearLayout
-            android:id="@+id/vocab_container"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical" />
-    </ScrollView>
+    <TextView style="@style/PanelNote"
+        android:layout_marginStart="@dimen/page_edge" android:layout_marginEnd="@dimen/page_edge"
+        android:layout_marginBottom="8dp" android:textSize="14sp"
+        android:text="下次会话开始时，优先识别你添加的词语。" />
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1">
+        <ListView android:id="@+id/vocab_container"
+            android:layout_width="match_parent" android:layout_height="match_parent"
+            android:paddingStart="@dimen/list_gutter" android:paddingEnd="@dimen/list_gutter"
+            android:paddingTop="4dp" android:paddingBottom="12dp"
+            android:clipToPadding="false" android:divider="@null"
+            android:dividerHeight="0dp" android:listSelector="@android:color/transparent" />
+        <ScrollView android:id="@+id/list_empty"
+            android:layout_width="match_parent" android:layout_height="match_parent"
+            android:fillViewport="true" android:visibility="gone">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:padding="30dp" android:orientation="vertical" android:gravity="center">
+                <ImageView style="@style/EmptyListIcon" android:src="@drawable/ic_lucide_book_a" />
+                <TextView style="@style/RowLabel" android:gravity="center"
+                    android:textSize="18sp" android:textStyle="bold" android:text="还没有添加词语" />
+                <TextView style="@style/PanelNote" android:gravity="center"
+                    android:layout_marginTop="8dp" android:textSize="14sp" android:text="说出常用的人名、地名，也可以手动改正同音字。" />
+            </LinearLayout>
+        </ScrollView>
+    </FrameLayout>
+    <TextView android:id="@+id/btn_add" style="@style/PrimaryAction"
+        android:layout_marginStart="@dimen/page_edge" android:layout_marginEnd="@dimen/page_edge"
+        android:layout_marginTop="10dp" android:layout_marginBottom="18dp" android:text="添加" />
 </LinearLayout>

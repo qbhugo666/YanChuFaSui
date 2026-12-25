@@ -55,21 +55,22 @@ internal object AudioDecisionRouting {
      * 2026-10-02：最低/上限提示原来盖掉了动作方向，用户无法看懂二审后究竟执行哪个动作。
      * 胶囊与记录复用同一份最终派发结果；边界提示保留，失败不标“已执行”。
      */
-    fun volumeResultText(dispatch: VolumeDispatch, actionNote: String?): String {
-        val actionName = when (dispatch.resolution.action) {
-            "volume_up" -> "增加音量"
-            "volume_down" -> "降低音量"
-            else -> error("Not a volume direction: ${dispatch.resolution.action}")
-        }
-        if (!dispatch.dispatched) return "→ $actionName（未执行）"
-        return if (actionNote.isNullOrBlank()) "→ $actionName ✅ 已执行"
-            else "→ $actionName · $actionNote"
+    private fun volumeName(dispatch: VolumeDispatch): String = when (dispatch.resolution.action) {
+        "volume_up" -> "增加音量"
+        "volume_down" -> "降低音量"
+        else -> error("Not a volume direction: ${dispatch.resolution.action}")
     }
 
-    /** 2026-10-02：沿其他命令的“⚡ 执行：”胶囊格式，方向/边界仍复用实际派发结果。 */
+    fun volumeResultText(dispatch: VolumeDispatch, actionNote: String?): String {
+        val actionName = volumeName(dispatch)
+        val detail = if (dispatch.dispatched && !actionNote.isNullOrBlank()) "（$actionNote）" else ""
+        return FeedbackText.outcome(actionName, dispatch.dispatched, detail)
+    }
+
+    /** 方向和音量边界均来自同一次派发，显示时无需读取装饰或拆解记录文本。 */
     fun volumeBarText(dispatch: VolumeDispatch, actionNote: String?): String {
-        val text = volumeResultText(dispatch, actionNote).removePrefix("→ ")
-        return if (dispatch.dispatched) "⚡ 执行：${text.removeSuffix(" ✅ 已执行")}" else "🎤 $text"
+        if (!dispatch.dispatched) return "音量未调整"
+        return actionNote?.takeIf { it.isNotBlank() } ?: volumeName(dispatch)
     }
 
     /**

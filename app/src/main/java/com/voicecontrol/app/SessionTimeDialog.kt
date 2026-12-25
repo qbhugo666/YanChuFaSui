@@ -58,7 +58,7 @@ internal object SessionTimeDialog {
         val description = dialog.findViewById<TextView>(R.id.tv_session_summary)
         val notice = dialog.findViewById<TextView>(R.id.tv_session_notice)
         val save = dialog.findViewById<TextView>(R.id.btn_session_save)
-        dialog.findViewById<TextView>(R.id.tv_session_cap).text = "单次最多 $limit 分钟"
+        dialog.findViewById<TextView>(R.id.tv_session_cap).text = context.getString(R.string.session_round_cap, limit)
         dialog.findViewById<View>(R.id.session_time_summary).background = rounded(context, selectedSurface, 16)
         notice.background = rounded(context, context.getColor(R.color.session_notice_surface), 12)
         save.background = RippleDrawable(
@@ -96,8 +96,10 @@ internal object SessionTimeDialog {
                     contentDescription = "第 $minute 分钟确认"
                     gravity = Gravity.CENTER
                     minHeight = dp(context, 48)
+                    stateListAnimator = android.animation.AnimatorInflater.loadStateListAnimator(context, R.animator.press_icon)
                     isFocusable = true
                     checkMarkDrawable = null
+                    background = null
                 }
                 cells[minute] = cell
                 row.addView(cell, LinearLayout.LayoutParams(0, -2, 1f).apply {
@@ -118,17 +120,26 @@ internal object SessionTimeDialog {
                 chosen.size <= 6 -> "第 ${chosen.joinToString("、")} 分钟到点前提醒"
                 else -> "共 ${chosen.size} 个确认时间"
             }
-            segments.removeAllViews()
+            // 只增减有变化的分段，逐次点选时复用原来的进度条。
             val segmentLengths = SessionTiming.segmentMinutes(chosen)
+            while (segments.childCount > segmentLengths.size) segments.removeViewAt(segments.childCount - 1)
             segmentLengths.forEachIndexed { index, length ->
-                segments.addView(View(context).apply {
-                    background = rounded(context, tint, 3)
-                    alpha = if (index % 2 == 0) 0.9f else 0.55f
-                }, LinearLayout.LayoutParams(0, -1, length.toFloat()).apply {
-                    if (index < segmentLengths.lastIndex) marginEnd = dp(context, 2)
-                })
+                val segment = segments.getChildAt(index) ?: View(context).also {
+                    it.background = rounded(context, tint, 3)
+                    it.alpha = if (index % 2 == 0) 0.9f else 0.55f
+                    segments.addView(it, LinearLayout.LayoutParams(0, -1))
+                }
+                val params = segment.layoutParams as LinearLayout.LayoutParams
+                val gap = if (index < segmentLengths.lastIndex) dp(context, 2) else 0
+                if (params.weight != length.toFloat() || params.marginEnd != gap) {
+                    params.weight = length.toFloat()
+                    params.marginEnd = gap
+                    segment.layoutParams = params
+                }
             }
             options.forEach { (key, button) ->
+                if (button.isSelected == (key == mode) && button.compoundDrawablesRelative[2] != null) return@forEach
+                button.isSelected = key == mode
                 button.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0,
                     if (key == mode) R.drawable.ic_radio_on else R.drawable.ic_radio_off, 0)
             }
@@ -136,9 +147,12 @@ internal object SessionTimeDialog {
             if (mode == Mode.CUSTOM) {
                 cells.forEach { (minute, cell) ->
                     val checked = minute in customPoints
-                    cell.isChecked = checked
-                    cell.setTextColor(if (checked) tint else primary)
-                    cell.background = rounded(context, if (checked) selectedSurface else neutralSurface, 12)
+                    if (cell.isChecked != checked || cell.background == null) {
+                        cell.isChecked = checked
+                        cell.setTextColor(if (checked) tint else primary)
+                        cell.background = rounded(context, if (checked) selectedSurface else neutralSurface, 12)
+                            .apply { if (checked) setStroke(dp(context, 1), tint) }
+                    }
                 }
             }
             notice.visibility = if (confirming) View.VISIBLE else View.GONE
@@ -174,7 +188,7 @@ internal object SessionTimeDialog {
             }
         }
         render()
-        dialog.show()
+        dialog.showPanel()
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             val width = minOf((context.resources.displayMetrics.widthPixels * 0.9f).toInt(), dp(context, 460))

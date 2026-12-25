@@ -12,6 +12,35 @@ import java.io.File
  * 经 initForTest 注入临时文件，不依赖 Android Context；单例状态由注入即清空保证隔离。
  */
 class UsageLogTest {
+    @Test fun timeoutDoesNotExplainOrOverwriteTheLastUnrecognizedSentence() {
+        val f = freshFile("timer.json")
+        UsageLog.initForTest(f)
+        UsageLog.appendHeard("同志", "last")
+        UsageLog.appendEvent("→ 会话结束：到时")
+        UsageLog.initForTest(f)
+        val rows = UsageLog.all()
+        assertEquals(2, rows.size)
+        assertEquals("last", rows.first().uid)
+        assertEquals(UsagePresentation.State.MISSED, UsagePresentation.from(rows.first()).state)
+        assertEquals("", rows.last().heard)
+        assertEquals("会话结束：到时", UsagePresentation.from(rows.last()).title)
+    }
+
+    @Test fun historyDoesNotGuessSuccessFromTextOrUserContent() {
+        fun row(status: String, text: String, uid: String = "s") = UsagePresentation.from(
+            UsageLog.Entry(0, text, "没听清", uid = uid,
+                speechAudit = """{"uid":"s","outcome":{"status":"$status"}}"""))
+        assertEquals(UsagePresentation.State.NORMAL, row("accepted", "→ 点击「未执行」").state)
+        assertEquals(UsagePresentation.State.NORMAL, row("failed", "→ 点击「失败」", "different").state)
+        assertEquals(UsagePresentation.State.MISSED, row("no_action", "").state)
+        assertEquals(null, row("not_observed", "").title)
+        assertEquals(UsagePresentation.State.BLOCKED, row("rejected", "").state)
+        assertEquals(UsagePresentation.State.BLOCKED, row("", "→ 没有可重复的动作").state)
+        assertEquals(UsagePresentation.State.BLOCKED, row("", "→ 点击编号 3（未执行）").state)
+        assertEquals(UsagePresentation(UsagePresentation.State.FAILED, "点击编号 3"),
+            row("failed", "→ 点击编号 3（未执行）"))
+        assertEquals(UsagePresentation.State.NORMAL, row("not_observed", "→ 已输入「执行失败」").state)
+    }
 
     @Test fun auditAndHumanMarksSurviveReloadAndNeverBindOrChangeOutcomes() {
         val f = freshFile("audit.json")

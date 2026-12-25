@@ -1,16 +1,21 @@
-# 项目介绍页
+# 言出法随项目介绍页
 
-这一页用来让第一次了解言出法随的人，快速看到它为什么被制作、现在能做什么，以及部分真实操作演示。详细功能、安装和开发说明请看仓库首页的 README。
+介绍页展示如何用中文语音点击、滑动、输入和修改文字。安装步骤、常用口令和开发说明见[仓库首页](../README.md)。
 
 - [在线查看项目介绍页](https://yanchufasui.pages.dev/)
 - [查看页面源码](publish-ready/index.html)
-- [下载最新正式版](https://github.com/qbhugo666/YanChuFaSui/releases/latest)
+- [查看 GitHub 正式版](https://github.com/qbhugo666/YanChuFaSui/releases/latest)
 
-`publish-ready/` 保存可直接部署的静态页面和必要素材。网页目前托管在 Cloudflare Pages；这里保存对应的页面文件，不需要购买域名，也不是另一个 App 版本。
+## v0.59.21 正式版
 
-## 页面与下载版本
+2026 年 12 月 26 日 · versionCode 187 · Android 7.0 及以上 · 安装包约 263 MB
 
-- `project-intro.html` 是本地介绍页原稿，`publish-ready/index.html` 是对应部署入口；两者的下载按钮都指向 v0.59.3 APK。
-- 此目录为 v0.59.3 公开发布后的配套页面；须先确认对应 GitHub Release 和 APK 可以公开下载，再部署。
-- `index.html` 是保留的早期页面，不是 Cloudflare 当前部署入口；其中下载版本标注同步为当前公开版本。
-- 上传包由 `publish-ready/` 的内容生成，入口 `index.html` 必须位于 ZIP 根目录；保留现有分享图片与 Open Graph 标签。
+介绍页的下载按钮指向 [VoiceControl-v0.59.21.apk](https://github.com/qbhugo666/YanChuFaSui/releases/download/v0.59.21/VoiceControl-v0.59.21.apk)。安装包内置离线语音模型。日常指令和听写默认在手机上完成。页面的「查看隐私说明」列出了实验室两项可选服务的数据用途和关闭方法。
+
+## 网站文件
+
+- `publish-ready/` 包含 Cloudflare Pages 的部署入口 `index.html` 和全部静态资源。
+- `project-intro.html` 是本地介绍页原稿，下载地址与部署页面一致。网站目录下的 `index.html` 保留早期版式，下载入口通往 GitHub 正式版页面。
+- 本地上传包 `intro-upload.zip` 使用 `publish-ready/` 的内容，根目录包含 `index.html` 和 `assets/`。APK 由 GitHub Releases 托管。
+
+**仅在确认 GitHub 正式版可公开下载，且下载文件的 SHA-256 与发布校验值一致后，才能部署上传包。** 部署步骤和上线检查见[上传指南](UPLOAD_GUIDE.md)。

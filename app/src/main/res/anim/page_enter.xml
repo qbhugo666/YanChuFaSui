@@ -1,0 +1,5 @@
+<set xmlns:android="http://schemas.android.com/apk/res/android"
+    android:interpolator="@android:interpolator/linear_out_slow_in">
+    <translate android:fromXDelta="11%p" android:toXDelta="0" android:duration="265" />
+    <alpha android:fromAlpha="0.25" android:toAlpha="1" android:duration="265" />
+</set>

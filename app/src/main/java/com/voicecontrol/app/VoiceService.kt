@@ -1,5 +1,6 @@
 package com.voicecontrol.app
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,6 +11,7 @@ import android.content.ContentProviderClient
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -29,6 +31,7 @@ import android.util.Log
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
+import com.k2fsa.sherpa.onnx.OfflineRecognizerResult
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
@@ -46,7 +49,7 @@ import java.util.concurrent.TimeUnit
  *
  * 安全设计（本项目最高优先级约束，不可妥协）：
  *  1. 识别出「退出」 → 立刻释放麦克风并停止；
- *  2. [SessionTiming] 看门狗强制释放，到点前 20 秒预警，单次录音最多 25 分钟；
+ *  2. [SessionTiming] 每轮最多 25 分钟，到点前 20 秒预警。调试版可在最终预警期主动重开一轮。
  *     预警期说「继续」续期（仅预警期有效），不续期到点释放（2026-09-14 用户拍板
  *     删除静音自动释放——60s 安静就断太激进，交给看门狗时间制即可）；
  *  3. 锁屏立即释放，保证紧急通道随叫随到。
@@ -124,10 +127,6 @@ class VoiceService : Service() {
         // 无证据不改；8.0 是实测能改善「抖婴→抖音」这类听岔的值。
         private const val HOTWORDS_SCORE = 8.0f
 
-        /** 实时语音振幅（0~1）：识别循环每 100ms 按当前缓冲 RMS 更新，
-         *  供顶部胶囊声波指示实时起伏（同一进程直接读共享字段） */
-        @Volatile
-        var liveAmplitude: Float = 0f
         const val SAMPLE_RATE = 16000
 
         // 静音自动释放已于 2026-09-14 用户拍板删除：会话时长完全由看门狗时间制管理
@@ -155,6 +154,7 @@ class VoiceService : Service() {
         private const val COOLDOWN_MS = 800L
 
         // 带附加提示的动作（执行器会写 actionNote，识别层优先展示提示而非通用文案）
+        private val reviewedEdits = setOf("text_delete", "text_clear")
         private val NOTE_ACTIONS = setOf(
             "volume_up", "volume_down", "volume_mute",
             "nudge_up", "nudge_down", "nudge_left", "nudge_right",
@@ -196,21 +196,12 @@ class VoiceService : Service() {
             ci.forEach { add(it); add("重复$it") }
             add("再来一次")
         }
-
-        // App 名热词（纯汉字）：让 ASR 优先识别成正确 App 名（否则「抖音」易被听成「面嗯」等）
-        private val APP_HOTWORDS = listOf(
-            "抖音", "微信", "支付宝", "淘宝", "京东", "微博", "小红书", "知乎",
-            "哔哩哔哩", "百度", "美团", "快手", "钉钉", "飞书", "拼多多", "闲鱼",
-            "今日头条", "夸克", "高德地图", "酷狗音乐", "爱奇艺", "优酷",
-            "腾讯视频", "滴滴出行", "饿了么", "携程旅行", "豆瓣", "贴吧",
-            "喜马拉雅", "网易云音乐", "西瓜视频", "番茄小说"
-        )
     }
 
     @Volatile private var audioRecord: AudioRecord? = null
     private val audioManager by lazy { getSystemService(AudioManager::class.java) }
-    private var micProfile = CallMicrophone.DAILY
-    private var callMicSilenced: Boolean? = null
+    @Volatile private var micProfile = CallMicrophone.DAILY
+    @Volatile private var callMicSilenced: Boolean? = null
     private val capturePolicy = SharedCapturePolicy()
     private var recorderChanges: AudioManager.AudioRecordingCallback? = null
     private var recordingChanges: AudioManager.AudioRecordingCallback? = null
@@ -230,6 +221,79 @@ class VoiceService : Service() {
 
     private var recordThread: Thread? = null
     private val handler = Handler(Looper.getMainLooper())
+    @Volatile private var lab: LabRuntime? = null
+
+    private fun stopLab() {
+        lab?.cancel()
+        lab = null
+    }
+
+    private fun assistantRuntime(): LabRuntime {
+        val generation = sessionGeneration
+        return lab ?: LabRuntime(this,
+            ready = { isSessionCurrent(generation) && recording && micProfile == CallMicrophone.DAILY &&
+                callMicSilenced != true && !captureArmed && VoiceControlService.isReady() &&
+                sessionTiming?.let { SystemClock.elapsedRealtime() < it.hardDeadlineMs } == true &&
+                VoiceControlService.shortcuts?.demonstrating != true },
+            ordinary = { ordinaryMicrophone() },
+            allowAction = { shortcutDelay() == 0L && allowCircuitAction("lab_navigation") },
+            actionDelay = ::shortcutDelay,
+            perform = ::performAssistantAction,
+            extend = { if (isSessionCurrent(generation) && recording) handleExtendSession() }
+        ).also { lab = it }
+    }
+
+    private fun prepareAssistant(keepRepeat: Boolean = false) {
+        VoiceControlService.shortcuts?.takeIf { it.playing }?.stop()
+        VoiceControlService.cancelSwipeCheck()
+        noteUserActionDispatched()
+        if (!keepRepeat) lastAction = null
+    }
+
+    private fun enterFromSettings() {
+        if (!LabAssistantSession.consumeRequest() || !recording || stopRequested || stopExpiredSession()) return
+        if (assistantRuntime().enter()) {
+            prepareAssistant()
+            restoreBarStatus.run()
+        }
+    }
+
+    /** 只接真实普通聆听。网格中的数字、缩放和点按沿用原有本地逻辑。 */
+    private fun labCommand(text: String, heardPage: Any?, heardFocus: Long?, local: (String) -> Unit): Boolean {
+        val runtime = lab
+        val explicit = LabPolicy.request(text)
+        if (explicit == null && runtime?.entered != true) return false
+        if (runtime?.entered == true && LabPolicy.leaveAssistant(text)) {
+            runtime.leave()
+            return true
+        }
+        if (text.contains(CMD_EXIT)) { stopLab(); return false }
+        if (!ordinaryMicrophone() || VoiceControlService.isGridShowing() && explicit == null ||
+            VoiceControlService.shortcuts?.demonstrating == true) return false
+        val word = LabPolicy.clean(text)
+        val literal = currentMatcher().literal(word)
+        if (explicit == null && literal == null &&
+            (word in NOISE_WORDS || SpeechFiller.onlyFillers(word))) return true
+        if (literal != null && currentMatcher().isCustomMatch(literal)) {
+            runtime?.yieldToLocal()
+            return false
+        }
+        if (!LabSettings.aiEnabled(this)) {
+            if (explicit != null && LabSettings.needsConsent(this,LabSettings.Service.AI)) {
+                VoiceControlService.assistantMessage("请在实验室开启「AI 操作」")
+                return true
+            }
+            return false
+        }
+        val ordinaryCommand = explicit == null && (literal != null || LabConversation.localCommand(word))
+        val request = explicit ?: if (!ordinaryCommand && runtime?.waitingForGoal == false)
+            LabPolicy.followUp(text) else null
+        val direct = LabConversation.direct(text) { currentMatcher().literal(it) != null }
+        if (!ordinaryCommand && direct == null && !LabPolicy.stop(word) && !LabConversation.progressQuery(word))
+            prepareAssistant(keepRepeat = word.contains("重复") || word.contains("再来") ||
+                word.contains("再做") || word.contains("再执行") || word == "确认执行" || word == "确定执行")
+        return assistantRuntime().heard(text,request,heardPage,ordinaryCommand,heardFocus,direct,local)
+    }
 
     // 命令冷却：记录每个动作最后一次执行时间（elapsedRealtime 毫秒）
     private val lastExecTime = mutableMapOf<String, Long>()
@@ -237,20 +301,30 @@ class VoiceService : Service() {
     // 熔断：记录最近若干次执行时间，窗口内次数过多则熔断
     private val execHistory = ArrayDeque<Long>()
 
-    // 横条文字恢复的定时任务：预警期间恢复预警文案（否则预警会被反馈文字顶掉，用户看不到就断），平时恢复「正在聆听」
-    private val barResetRunnable = Runnable {
-        if (stopExpiredSession()) return@Runnable
-        SessionState.phase = SessionState.Phase.LISTENING   // 主页状态卡回到聆听态
+    // 临时结果的显示期限由胶囊统一管理。到期时读取当前状态，不恢复上一次的旧文案。
+    private val restoreBarStatus = Runnable {
+        if (!recording || stopRequested || stopExpiredSession()) return@Runnable
+        SessionState.phase = SessionState.Phase.LISTENING
         val timing = sessionTiming
-        VoiceControlService.updateBar(if (timing != null && timing.inReminderWindow(SystemClock.elapsedRealtime()))
-            warnBarText(timing) else if (callMicSilenced == true)
-            "系统已暂停语音控制收音" else "🎤 正在聆听…")
+        when {
+            timing != null && timing.inReminderWindow(SystemClock.elapsedRealtime()) -> showReminder(timing)
+            callMicSilenced == true -> VoiceControlService.warnBar("收音已暂停", persistent = true)
+            longPressMode -> VoiceControlService.setBarStatus("长按模式")
+            dictationMode -> VoiceControlService.setBarStatus("听写中")
+            lab?.entered == true -> VoiceControlService.setBarStatus("小助手")
+            else -> VoiceControlService.setBarStatus(null)
+        }
     }
 
-    /** 休眠预警横条文案：带剩余「继续」次数——预算看得见（2026-09-15 用户误以为 25 分钟自动给满） */
-    private fun warnBarText(timing: SessionTiming) =
-        if (timing.confirmationsRemaining > 0) "😴 即将暂停，说「继续」（剩余 ${timing.confirmationsRemaining} 次）"
-        else "😴 即将到 ${SessionTiming.MAX_MINUTES} 分钟，语音控制将结束"
+    /** 提醒只负责显示，截止时间由 SessionTiming 控制。 */
+    private fun showReminder(timing: SessionTiming) {
+        val prompt = when {
+            dictationMode -> "聆听即将结束\n当前为听写模式"
+            longPressMode -> "聆听即将结束\n当前为长按模式"
+            else -> timing.reminder(BuildConfig.DEBUG)
+        }
+        VoiceControlService.warnBar(prompt, persistent = true)
+    }
 
     // 命令匹配层（v0.4：识别结果 → 词表纠错）。v0.39.0 起带用户自定义说法（语音绑定）：
     // 按绑定文件时间戳缓存重建——绑定保存后下一次识别即生效，无需重启会话/进程
@@ -277,21 +351,27 @@ class VoiceService : Service() {
 
     // 上一次动作（供「重复」命令回放）
     private sealed class LastAction {
-        data class Command(val action: String, val focusedCursorOnly: Boolean = false) : LastAction()
+        data class Command(val action: String, val focusedEditOnly: Boolean = false) : LastAction()
         data class MoveCursor(val characters: Int) : LastAction()
+        data class Slider(val replay: SliderControl.Replay) : LastAction()
         data class TapLabel(val number: Int) : LastAction()
         data class TapPoint(val x: Float, val y: Float) : LastAction()
         /** v0.57.19：网格长按落点（「重复」回放同点位长按） */
         data class LongPressPoint(val x: Float, val y: Float) : LastAction()
     }
     private var lastAction: LastAction? = null
+    @Volatile private var recentMotion: MotionRepeat? = null
+
+    private fun rememberMotion(action: String) {
+        recentMotion = MotionRepeat.after(action, SystemClock.elapsedRealtime(), VoiceControlService.motionPage())
+    }
     // 重复任务句柄已升级为 RepeatRun（uid+times+executed，2026-09-30）——声明移至 repeatLastAction 旁
 
     // 长按待命模式（两步式：先「长按」进入，再报数字/「中间」，提升「动词+数字」识别率）
-    private var longPressMode = false
+    @Volatile private var longPressMode = false
     private val longPressModeRunnable = Runnable {
         exitLongPressMode()
-        VoiceControlService.updateBar("🎤 正在聆听…")
+        restoreBarStatus.run()
     }
 
     // 听写模式（v0.40.0，小米式一次性短听写，用户拍板）：说「输入/听写」立即进入，
@@ -308,8 +388,8 @@ class VoiceService : Service() {
     private val dictationTimeoutRunnable = Runnable {
         if (!dictationMode) {
             keyboardTarget = null
-            VoiceControlService.updateBar("🎤 正在聆听…")
-            SessionState.lastMatch = "→ 听写超时已退出"
+            restoreBarStatus.run()
+            UsageLog.appendEvent("→ 听写超时")
         }
     }
     // 最近一次听写落笔时刻（v0.56.25）：「删除」→「输入」近音纠偏的时间窗基准
@@ -335,7 +415,7 @@ class VoiceService : Service() {
     // 历史教训：v0.4 白名单早于 v0.17 设备控制组，音量动作从未登记 →「增加音量后重复一次」失效。
     // 安全边界：exit 走红线不经派发（双保险见 dispatchCommand）；重复上限 10 次；音量受 80% 帽约束
 
-    // 硬截止只在会话开始时排一次，「继续」只替换分段回调。
+    // 每轮只排一次硬截止。「继续」只换分段回调，调试版「重置」开始新一轮。
     private val hardStopRunnable = Runnable { stopExpiredSession() }
     private val watchdogRunnable = Runnable { stopExpiredSession() }
     // 静音自动释放 runnable 已删（2026-09-14 用户拍板）：安静不再提前断会话，看门狗时间制独挑大梁
@@ -352,12 +432,12 @@ class VoiceService : Service() {
         val timing = sessionTiming ?: return@Runnable
         if (!stopExpiredSession() && timing.inReminderWindow(SystemClock.elapsedRealtime())) {
             Log.i(TAG, "WARN_SHOWN 会话提醒已显示")
-            VoiceControlService.updateBar(warnBarText(timing))
+            showReminder(timing)
         }
     }
 
     // 30 秒滚动窗口内的"近似退出被拦"时间戳（守卫升级阶梯用，见 dispatchMatched）
-    private val fuzzyExitRejects = ArrayDeque<Long>()
+    private val fuzzyExitRejects = ExitAttempts()
 
     // 只在录音提交成功时创建；开发注入与未完成的初始化没有会话时间表。
     @Volatile
@@ -620,7 +700,7 @@ class VoiceService : Service() {
         val orphan = bb.getLong(KEY_SESSION_ACTIVE_SINCE, 0L)
         if (orphan > 0L && !recording) {
             val fmt = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA)
-            SessionState.lastMatch = "→ ⚠️ 上次会话异常终止（${fmt.format(java.util.Date(orphan))} 开始，无结束记录——进程被杀或崩溃，详见导出反馈）"
+            UsageLog.appendEvent("→ 上次会话异常结束（${fmt.format(java.util.Date(orphan))} 开始）")
             Log.w(TAG, "BLACKBOX 上次会话无结束记录（开始于 $orphan），已补记异常终止")
             bb.edit().remove(KEY_SESSION_ACTIVE_SINCE).apply()
         }
@@ -658,7 +738,7 @@ class VoiceService : Service() {
         // 不占麦不进会话；前置条件=目标聊天页已打开且输入框可见
         if (intent?.action == ACTION_TEXT_PROBE) {
             createChannelIfNeeded()
-            startForeground(NOTIFICATION_ID, buildNotification("🔬 文本探针"))
+            startForeground(NOTIFICATION_ID, buildNotification("文本探针"))
             Thread {
                 runCatching { VoiceControlService.textProbe() }
                 runCatching {
@@ -677,7 +757,7 @@ class VoiceService : Service() {
                 return START_NOT_STICKY
             }
             createChannelIfNeeded()
-            startForeground(NOTIFICATION_ID, buildNotification("⏱️ 二审延迟探针"))
+            startForeground(NOTIFICATION_ID, buildNotification("二审延迟探针"))
             Thread {
                 var session: RemoteDecisionSession? = null
                 try {
@@ -723,7 +803,7 @@ class VoiceService : Service() {
                 return START_NOT_STICKY
             }
             createChannelIfNeeded()
-            startForeground(NOTIFICATION_ID, buildNotification("🔬 M6 一致性探针"))
+            startForeground(NOTIFICATION_ID, buildNotification("M6 一致性探针"))
             Thread {
                 var session: RemoteDecisionSession? = null
                 try {
@@ -794,7 +874,7 @@ class VoiceService : Service() {
         // 必须不在录音线程：崩溃由未捕获异常处理器记录后原样交还系统（行为=真实闪退）
         if (intent?.action == ACTION_CRASH_TEST) {
             createChannelIfNeeded()
-            startForeground(NOTIFICATION_ID, buildNotification("💥 崩溃测试"))
+            startForeground(NOTIFICATION_ID, buildNotification("崩溃测试"))
             Thread {
                 Thread.sleep(500)   // 等 startForeground 落地，避免被系统当成 FGS 超时而非测试崩溃
                 throw NullPointerException("CRASH_TEST 主动测试崩溃")
@@ -832,7 +912,7 @@ class VoiceService : Service() {
                     // 直接崩整个进程——无障碍服务同进程陪葬，系统标「此服务出现故障」、胶囊弹不出
                     // （2026-09-11 深夜事故根因，用户实拍）。测试注入也必须合法前台化再走。
                     createChannelIfNeeded()
-                    startForeground(NOTIFICATION_ID, buildNotification("🔔 测试注入"))
+                    startForeground(NOTIFICATION_ID, buildNotification("测试注入"))
                     recording = true // 放行 onRecognized 的会话守卫
                 }
                 try {
@@ -848,8 +928,11 @@ class VoiceService : Service() {
             return START_NOT_STICKY
         }
 
-        // 已在会话中 → 不重复启动（防止重复占麦、重复开识别线程）
-        if (recording) return START_NOT_STICKY
+        // 已在会话中只切换助手，不重新占麦或重置时限。
+        if (recording) {
+            enterFromSettings()
+            return START_NOT_STICKY
+        }
 
         // v0.55.7：启动加载中重复点击 → 直接忽略，绝不重启模型加载（分工见 initInFlight 注释）
         if (initInFlight) {
@@ -858,7 +941,7 @@ class VoiceService : Service() {
         }
 
         createChannelIfNeeded()
-        startForeground(NOTIFICATION_ID, buildNotification("🔴 会话中 · 正在听"))
+        startForeground(NOTIFICATION_ID, buildNotification("正在聆听"))
         // 模型加载秒级耗时，放后台线程：不阻塞主线程（ANR 风险），加载完成前不占麦。
         // 用「会话代际 + 初始化互斥锁」防并发初始化：
         //   代际——加载期间退出再立刻重开，旧线程发现被顶替就地释放资源，绝不双占麦 / 泄漏；
@@ -866,6 +949,8 @@ class VoiceService : Service() {
         stopRequested = false
         initInFlight = true
         val myGen = ++sessionGeneration
+        stopLab()
+        recentMotion = null
         val confirmationMinutes = SessionTiming.decode(runCatching {
             getSharedPreferences("app", MODE_PRIVATE).getString(SessionTiming.PREF_CONFIRMATIONS, null)
         }.getOrNull())
@@ -929,16 +1014,13 @@ class VoiceService : Service() {
                             return@post
                         }
                         if (stopExpiredSession()) return@post
-                        handler.postDelayed(hardStopRunnable, remainingUntil(timing.hardDeadlineMs))
-                        scheduleSegment(timing)
-                        getSharedPreferences("app", MODE_PRIVATE)
-                            .edit().putLong(KEY_SESSION_ACTIVE_SINCE, System.currentTimeMillis()).apply()
+                        scheduleRound(timing)
                         acquireScreenLock()
-                        VoiceControlService.showBar()
-                        VoiceControlService.updateBar("🎤 正在聆听…")
+                        VoiceControlService.showBar(restoreBarStatus)
                         SessionState.phase = SessionState.Phase.LISTENING
                         watchMicrophoneMode()
                         if (!recording) return@post
+                        enterFromSettings()
                         Log.i(TAG, "SESSION_COMMIT 模型加载完成，会话落地开始聆听（gen=${loopSession.generation} tag=${loopSession.tag}）")
                         startRemoteDecisionInit(myGen)
                         recordThread = thread(name = "voice-recognition") { recognitionLoop(loopSession) }
@@ -953,15 +1035,16 @@ class VoiceService : Service() {
     }
 
     override fun onDestroy() {
+        LabAssistantSession.clearRequest()
         stopRequested = true
         recording = false
+        stopLab()
         stopWatchingMicrophoneMode()
         runCatching { unregisterReceiver(screenOffReceiver) }
         sessionTiming = null
         handler.removeCallbacks(hardStopRunnable)
         handler.removeCallbacks(watchdogRunnable)
         handler.removeCallbacks(warnRunnable)
-        handler.removeCallbacks(barResetRunnable)
         // 2026-09-30 边界：onDestroy 兜底也留准确中止结果——正常退出路径已走 releaseAndStop
         // （写回「会话结束」并把任务清空），这里只覆盖系统直接销毁、未走统一出口的罕见情形
         repeatTask?.let { task ->
@@ -1036,7 +1119,7 @@ class VoiceService : Service() {
                 featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
                 modelConfig = OfflineModelConfig(
                     senseVoice = OfflineSenseVoiceModelConfig(
-                        model = "sensevoice.int8.onnx",
+                        model = "commands.onnx",
                         language = "zh",
                         useInverseTextNormalization = false,
                     ),
@@ -1060,7 +1143,7 @@ class VoiceService : Service() {
     }
 
     /** 创建 VAD（silero 深度学习语音活动检测，判断一句话的起止）；返回本地对象 */
-    private fun createVad(): Vad? {
+    private fun createVad(previewGap: Float? = null): Vad? {
         return try {
             val config = VadModelConfig(
                 sileroVadModelConfig = SileroVadModelConfig(
@@ -1073,13 +1156,13 @@ class VoiceService : Service() {
                     // v0.55.2 起 0.3s（说完到动手延迟的大头）：短换气 (<0.3s) 不被斩断，
                     // 长换气贴线——出现句子被拦腰斩断就回退 0.35/0.4（历史：0.5→0.4 v0.18→0.3 v0.55.2）。
                     // v0.54.0 弱声专档（9~10 格）另放宽到 0.55s：构音障碍者字间停顿长，窗口太短会斩句
-                    minSilenceDuration = RecognitionSensitivity.minSilence(
+                    minSilenceDuration = previewGap ?: RecognitionSensitivity.minSilence(
                         RecognitionSensitivity.level(applicationContext)
                     ),
                     minSpeechDuration = RecognitionSensitivity.minSpeech(
                         RecognitionSensitivity.level(applicationContext)
                     ),
-                    windowSize = 512,
+                    windowSize = EndpointPreview.WINDOW,
                     // v0.54.0 弱声专档放宽到 5s：慢语速长句不被腰斩；其余格 3s 不变
                     maxSpeechDuration = RecognitionSensitivity.maxSpeech(
                         RecognitionSensitivity.level(applicationContext)
@@ -1109,7 +1192,7 @@ class VoiceService : Service() {
     private fun writeHotwords(): String {
         // v0.42.0：并入用户自定义常用词（人名/地名）——来源只增不减，指令词 8.0 分照旧；
         // 撞车词已在准入时被 CustomVocab.validateWord 拦截（commandCollision），不会到这里
-        val words = (currentMatcher().hotwords() + APP_HOTWORDS + NUMBER_HOTWORDS +
+        val words = (currentMatcher().hotwords() + SpokenTargetRouting.standard.appNames + NUMBER_HOTWORDS +
             REPEAT_HOTWORDS + CustomVocab.all(applicationContext)).distinct()
         if (words.isEmpty()) {
             Log.w(TAG, "命令词表为空，跳过热词")
@@ -1142,6 +1225,11 @@ class VoiceService : Service() {
     @Synchronized
     private fun startMicrophone(profile: CallMicrophone): Boolean {
         if (profile == CallMicrophone.YIELD || stopRequested) return false
+        // 其他应用占用麦克风时，本路可能暂时静音但仍有录音权限。共享切换由原策略处理。
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            Log.w(TAG, "麦克风权限不可用，跳过本次收音初始化")
+            return false
+        }
         val minBuf = AudioRecord.getMinBufferSize(
             SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
         )
@@ -1240,6 +1328,7 @@ class VoiceService : Service() {
     private fun refreshMicrophoneMode() {
         handler.removeCallbacks(checkMicMode)
         if (!recording || stopRequested || stopExpiredSession()) return
+        lab?.recheck()
         val base = desiredMicrophone()
         val muted = if (Build.VERSION.SDK_INT >= 29) runCatching {
             audioRecord?.activeRecordingConfiguration?.isClientSilenced
@@ -1250,6 +1339,7 @@ class VoiceService : Service() {
         val share = capturePolicy.decide(checkSharing, checkSharing && VoiceControlService.keyboardVisible(),
             muted == true, otherRecordings)
         val desired = if (share) CallMicrophone.SHARED else base
+        if (desired != CallMicrophone.DAILY || muted == true) stopLab()
         if (desired == CallMicrophone.YIELD) {
             releaseAndStop("已将麦克风让给通话")
             return
@@ -1266,18 +1356,18 @@ class VoiceService : Service() {
                 startMicrophone(desired)
             }
             if (!opened) {
-                releaseAndStop("系统未开放本次收音，语音控制已退出")
+                releaseAndStop("系统未允许本次收音")
                 return
             }
-            if (desired == CallMicrophone.DAILY) barResetRunnable.run()
+            if (desired == CallMicrophone.DAILY) restoreBarStatus.run()
         }
         if (Build.VERSION.SDK_INT >= 29) {
             val silenced = runCatching { audioRecord?.activeRecordingConfiguration?.isClientSilenced }.getOrNull()
             if (silenced != null && silenced != callMicSilenced) {
                 callMicSilenced = silenced
                 DiagnosticsHelper.log("语音控制收音：共享模式=${micProfile == CallMicrophone.SHARED} 系统静音=$silenced")
-                if (silenced) VoiceControlService.updateBar("系统已暂停语音控制收音")
-                else if (!dictationMode) barResetRunnable.run()
+                if (silenced) VoiceControlService.warnBar("收音已暂停", persistent = true)
+                else restoreBarStatus.run()
             }
         }
         if (micProfile == CallMicrophone.SHARED || callMicSilenced == true || removeModeListener == null ||
@@ -1336,12 +1426,49 @@ class VoiceService : Service() {
         }
     }
 
+    private fun ordinaryMicrophone() = recording && !stopRequested &&
+        micProfile == CallMicrophone.DAILY && callMicSilenced != true &&
+        !captureArmed && !longPressMode && !dictationMode
+
+    private fun mediaActive() = runCatching { audioManager.isMusicActive }.getOrDefault(true)
+
+    private fun decodeSpeech(rec: OfflineRecognizer, samples: FloatArray): OfflineRecognizerResult {
+        val stream = rec.createStream()
+        return try {
+            stream.acceptWaveform(samples, SAMPLE_RATE)
+            rec.decode(stream)
+            rec.getResult(stream)
+        } finally {
+            stream.release()
+        }
+    }
+
+    private fun endpointPreview(rec: OfflineRecognizer, level: Int): EndpointPreview<OfflineRecognizerResult>? {
+        if (!EndpointPreview.enabled(level)) return null
+        val early = createVad(EndpointPreview.GAP) ?: return null
+        val detector = object : EndpointPreview.Detector {
+            override fun accept(frame: FloatArray): EndpointPreview.Segment? {
+                early.acceptWaveform(frame)
+                if (early.empty()) return null
+                val part = early.front()
+                early.pop()
+                return EndpointPreview.Segment(part.start, part.samples)
+            }
+            override fun reset() { early.reset(); early.clear() }
+            override fun close() = early.release()
+        }
+        return EndpointPreview(detector, { decodeSpeech(rec, it) }) { ordinaryMicrophone() && !mediaActive() }
+    }
+
     private fun recognitionLoop(loopSession: RecognitionSessionIdentity) {
         val loopGeneration = loopSession.generation
         val v = vad ?: return
         val rec = recognizer ?: return
-        val bufferSize = (SAMPLE_RATE * 0.1).toInt() // 每次读 100ms 音频
-        val buffer = ShortArray(bufferSize)
+        val buffer = ShortArray(SoftSpeech.FRAME)
+        val slice = FloatArray(SoftSpeech.SLICE)
+        val block = FloatArray(SoftSpeech.FRAME)
+        var filled = 0
+        var requested = 0
         // 一阶高通滤波（IIR）：滤掉 ~100Hz 以下的低频鼓点/轰鸣/空调声，
         // 保留人声共振峰，让 VAD 和识别器少受背景低频干扰。状态跨帧延续。
         val alpha = 0.962f // 截止频率约 100Hz @ 16kHz
@@ -1349,8 +1476,22 @@ class VoiceService : Service() {
         var prevOut = 0f
         // 灵敏度软件增益（v0.38.0）：会话开始时读一次，格 5=1.0×（历史零变化）。
         // 增益乘在滤波输入端（滤波器线性，先增益后滤波数学等价），钳制 ±1 防爆音；
-        // 胶囊声波 RMS 随之放大——小声说话的用户能直接看到"波浪起来了"的正反馈。
-        val gain = RecognitionSensitivity.gain(RecognitionSensitivity.level(applicationContext))
+        // 胶囊显示独立换算电平，避免高灵敏度时声波一直顶满。
+        val level = RecognitionSensitivity.level(applicationContext)
+        val gain = RecognitionSensitivity.gain(level)
+        val soft = SoftSpeech(gain, RecognitionSensitivity.minSilence(level), true, ::mediaActive)
+        val timeline = SpeechWindow()
+        // 只读本机私有目录，不从安装包、导入的设置或网络加载个人声音。
+        val references = if (BuildConfig.DEBUG)
+            CommandAcoustics.load(File(noBackupFilesDir, CommandAcoustics.FILE_NAME)) else null
+        val samplesForTest = TestAudio(applicationContext, level)
+        val meter = CapsuleMeter()
+        val endpointClock = SpeechAudit.EndpointClock()
+        // 只在轻声短句需要补听时创建独立的活动检测器，共用同一份 SenseVoice。
+        // 创建识别器写热词时已加载词表，识别线程只读这一份快照。
+        val commands = cachedMatcher
+        val softVad = lazy(LazyThreadSafetyMode.NONE) { createVad() }
+        val primarySpeaking = { v.isSpeechDetected() }
         Log.i(TAG, "识别灵敏度增益：${gain}×")
         // 起音保护（预滚缓冲）已撤（v0.57.7，2026-09-22 用户拍板方案 A）：
         // v0.56.29 的做法是把开闸前 ~0.4s 音频垫回分段开头防起音被吃——但真机使用记录实锤
@@ -1362,11 +1503,23 @@ class VoiceService : Service() {
         var readFailure: String? = null
         var consecutiveEmptyReads = 0
         var previousRecorder: AudioRecord? = null
+        val assistantSpeech = LabSpeechEdge()
+        val cloud = LabAutoSpeech(this, ready = { source ->
+            recording && !isSessionStale(loopGeneration) && audioRecord === source &&
+                micProfile == CallMicrophone.DAILY && callMicSilenced != true && !captureArmed &&
+                VoiceControlService.shortcuts?.demonstrating != true &&
+                sessionTiming?.let { SystemClock.elapsedRealtime() < it.hardDeadlineMs } == true
+        }, mode = ::speechAuditMode, dictationUntil = { dictationDeadline })
         var failedReadRecheck = false
+        var preview: EndpointPreview<OfflineRecognizerResult>? = null
         try {
+            preview = endpointPreview(rec, level)
             while (recording && sessionGeneration == loopGeneration) {
+                val now = SystemClock.elapsedRealtime()
                 val timing = sessionTiming
-                if (timing != null && SystemClock.elapsedRealtime() >= timing.hardDeadlineMs) {
+                if (timing != null && now >= timing.hardDeadlineMs) {
+                    // 最后一刻主线程可能刚接纳新一轮。旧计时不能让收音线程提前退出。
+                    if (synchronized(this) { sessionTiming !== timing }) continue
                     handler.post { if (sessionTiming === timing) stopExpiredSession() }
                     break
                 }
@@ -1376,21 +1529,32 @@ class VoiceService : Service() {
                     break
                 }
                 if (previousRecorder !== recorder) {
+                    samplesForTest.close()
                     if (previousRecorder != null) { v.reset(); v.clear() }
+                    preview?.reset()
+                    timeline.reset()
+                    soft.reset()
+                    meter.reset()
+                    endpointClock.reset()
+                    assistantSpeech.reset()
+                    filled = 0
                     previousRecorder = recorder
                     failedReadRecheck = false
                     prevIn = 0f
                     prevOut = 0f
                     consecutiveEmptyReads = 0
                 }
-                val n = try {
-                    recorder.read(buffer, 0, buffer.size)
+                // 先把主路收音粒度缩到 20ms。通话、听写、录入口令、长按待命与网格保留原断句。
+                if (filled == 0) requested = SoftSpeech.readSize(ordinaryMicrophone(), VoiceControlService.isGridShowing())
+                val read = try {
+                    recorder.read(buffer, filled, requested - filled)
                 } catch (e: IllegalStateException) {
                     if (audioRecord !== recorder) continue
                     AudioRecord.ERROR_INVALID_OPERATION
                 }
                 if (audioRecord !== recorder) continue
-                if (n < 0) {
+                if (read < 0) {
+                    filled = 0
                     // 旧录音的读取可能先于通话模式通知失败，给系统一次交接机会。
                     if (!failedReadRecheck && recording) {
                         failedReadRecheck = true
@@ -1398,11 +1562,11 @@ class VoiceService : Service() {
                         Thread.sleep(200L)
                         continue
                     }
-                    readFailure = "AudioRecord.read 返回错误 $n"
-                    Log.e(TAG, "录音读取失败：$n")
+                    readFailure = "AudioRecord.read 返回错误 $read"
+                    Log.e(TAG, "录音读取失败：$read")
                     break
                 }
-                if (n == 0) {
+                if (read == 0) {
                     consecutiveEmptyReads++
                     if (consecutiveEmptyReads >= 10) {
                         readFailure = "连续读取到空音频"
@@ -1414,7 +1578,11 @@ class VoiceService : Service() {
                 }
                 consecutiveEmptyReads = 0
                 failedReadRecheck = false
-                val samples = FloatArray(n)
+                filled += read
+                if (filled < requested) continue
+                val n = filled
+                filled = 0
+                val samples = if (n == SoftSpeech.SLICE) slice else block
                 var sumSq = 0.0
                 for (i in 0 until n) {
                     val x = buffer[i] / 32768f * gain
@@ -1424,35 +1592,151 @@ class VoiceService : Service() {
                     samples[i] = y.coerceIn(-1f, 1f)
                     sumSq += samples[i] * samples[i]
                 }
-                // 实时振幅（RMS 归一化）→ 顶部胶囊声波（每 100ms 一帧，视觉上即实时）
-                VoiceService.liveAmplitude =
-                    kotlin.math.sqrt(sumSq / n).toFloat().times(7f).coerceIn(0f, 1f)
+                samplesForTest.frame(buffer, samples, micProfile == CallMicrophone.DAILY &&
+                    callMicSilenced != true && !stopRequested && recording)
+                val rms = kotlin.math.sqrt(sumSq / n).toFloat()
+                endpointClock.observe(rms, n)
+                val pulse = meter.level(rms, gain, n)
+                if (pulse > 0f) VoiceControlService.showVoiceLevel(pulse)
                 // VAD 检测语音段（一句话）；检测到完整一段就交给 SenseVoice 整句识别。
                 // 每句都新建 stream、用完即释放，没有状态累积，不会越跑越慢。
+                // listening() 可能重置流和缓存，只在收音线程调用。派发时核对版本，不再读取可变流。
+                val cloudRevision = LabSettings.speechRevision
+                val cloudActive = cloud.listening()
+                val localCommands = ordinaryMicrophone() && !VoiceControlService.isGridShowing() &&
+                    lab?.entered != true && VoiceControlService.shortcuts?.demonstrating != true &&
+                    !cloudActive && !cloud.active
+                timeline.push(samples, localCommands)
                 v.acceptWaveform(samples)
-                while (recording && sessionGeneration == loopGeneration && !v.empty()) {
-                    val segment = v.front()
-                    v.pop()
-                    val seg = segment.samples
-                    if (seg.isEmpty()) continue
-                    val recognitionMode = speechAuditMode()
-                    val stream = rec.createStream()
-                    val t0 = System.nanoTime()
-                    val text = try {
-                        stream.acceptWaveform(seg, SAMPLE_RATE)
-                        rec.decode(stream)
-                        rec.getResult(stream).text
-                    } finally {
-                        stream.release()
+                val runtime = lab
+                val assistantActive = runtime?.entered == true
+                val speaking = (assistantActive || cloudActive) && v.isSpeechDetected()
+                if (runtime != null && assistantActive) {
+                    // 空闲时也记住这句的起音，此后才创建的导航不能被同一句话打断。
+                    when (assistantSpeech.frame(runtime.takeIf { it.navigating }, speaking, n)) {
+                        LabSpeechEdge.Event.START -> runtime.speechStarted()
+                        LabSpeechEdge.Event.ONGOING -> runtime.speechOngoing()
+                        LabSpeechEdge.Event.NONE -> Unit
                     }
+                } else assistantSpeech.reset()
+                if (cloudActive) cloud.frame(recorder, buffer, n, speaking, !v.empty())
+                val mainReady = !v.empty()
+                preview?.offer(samples, localCommands && !assistantActive && !cloud.active,
+                    mainReady, primarySpeaking)
+                soft.allowRecovery = localCommands && !cloud.active
+                var pending = soft.offer(samples, rms, ordinaryMicrophone(), mainReady, primarySpeaking)
+                while (recording && sessionGeneration == loopGeneration && (pending != null || !v.empty())) {
+                    val segmentAtMs = SystemClock.elapsedRealtime()
+                    val estimatedTailMs = endpointClock.finish()
+                    val quiet = pending
+                    pending = null
+                    val segment = if (v.empty()) null else v.front().also { v.pop() }
+                    val primary = segment?.samples
+                    // 同一段声音已经在云端流中时，不能由轻声补听再独立执行一次。
+                    if (primary == null && cloud.active) {
+                        preview?.finish(null, null)
+                        continue
+                    }
+                    val recognitionMode = speechAuditMode()
+                    // 识别前就固定目标，解码期间如果换页，旧编号不得操作新页面。
+                    val heardTargets = VoiceControlService.numberReviewSnapshot()
+                    val heardGrid = VoiceControlService.gridSnapshot()
+                    val heardPage = VoiceControlService.motionPage()
+                    val scene = SpeechScene(heardTargets, heardGrid, heardPage, recentMotion, segmentAtMs,
+                        finalReminder = sessionTiming?.canResetAt(segmentAtMs, BuildConfig.DEBUG) == true)
+                    val heardFocus = VoiceControlService.labService()?.labFocusEpoch
+                    val t0 = System.nanoTime()
+                    val ready = preview?.finish(segment?.start, primary)
+                    val heard = if (primary == null || primary.isEmpty()) null else ready ?: decodeSpeech(rec, primary)
+                    val original = heard?.text.orEmpty()
+                    val first = original.replace(" ", "")
+                    val cloudTurn = primary != null && cloud.active
+                    val rejectLocal = primary != null && recognitionMode != "capture" &&
+                        SpeechFiller.reject(first, primary) &&
+                        (recognitionMode != "ordinary" || commands?.literal(first) == null)
+                    val normalVolume = quiet?.normalVolume == true
+                    val review = if (!cloudTurn && !rejectLocal && commands != null && ordinaryMicrophone() &&
+                        audioRecord === recorder) scene.review(first, commands, normalVolume) else null
+                    val playback = quiet?.playback == true || review != null && mediaActive()
+                    val wantsWindow = localCommands && review?.wantsWindow(quiet != null,playback) == true
+                    val cue = CommandCue.fromEvent(heard?.event)?.takeIf { review != null &&
+                        localCommands && recognitionMode == "ordinary" && segment != null &&
+                        primary != null && primary.size <= 2 * SAMPLE_RATE && timeline.owns(segment.start, primary) }
+                    val referenceAudio = if (references != null && localCommands && recognitionMode == "ordinary" &&
+                        segment != null && primary != null && review?.referenceCandidate(playback) != null &&
+                        timeline.owns(segment.start, primary)) primary else null
+                    val aligned = if (segment != null && primary != null) timeline.consume(segment.start, primary,
+                        wantsWindow, localCommands && !wantsWindow && review?.checkLead(quiet != null,playback) == true,
+                        review?.onset(playback), localCommands && review?.checkFragment(quiet != null, playback) == true) else null
+                    val vetoOnly = aligned != null && !wantsWindow
+                    if (rejectLocal && !cloudTurn) continue
+                    // 主路和轻声只选一个结果，在派发前做选择，不能在操作之后重试。
+                    var fallbackCheck: SpeechReview.FallbackCheck? = null
+                    var reviewedSamples: FloatArray? = null
+                    var secondResult: String? = null
+                    var quietProof: QuietCommand? = null
+                    val decodedAgain = if (review != null && (quiet != null || aligned != null) &&
+                        (!playback || localCommands && segment != null && (vetoOnly || review.reviewPlayback()))) {
+                        fun decodeQuiet(samples: FloatArray, pad: Int): String? {
+                            if (!ordinaryMicrophone() || audioRecord !== recorder ||
+                                sessionGeneration != loopGeneration) return null
+                            val check = softVad.value ?: return null
+                            check.reset()
+                            check.clear()
+                            check.acceptWaveform(samples)
+                            if (!check.isSpeechDetected() || !ordinaryMicrophone() || !playback && mediaActive() ||
+                                audioRecord !== recorder || sessionGeneration != loopGeneration) return null
+                            reviewedSamples = samples
+                            return decodeSpeech(rec, if (pad > 0) samples.copyOf(samples.size + pad) else samples).text
+                        }
+                        val second = runCatching {
+                            // 这段已通过主检测器，且逐个采样比对过。与原补听二选一，不再多听第三遍。
+                            if (aligned != null) {
+                                reviewedSamples = aligned
+                                decodeSpeech(rec, aligned).text.replace(" ", "")
+                            } else quiet?.let {
+                                review.inspect(it, primary?.size ?: 0, ::decodeQuiet).also { r ->
+                                    quietProof = r.proof
+                                }.text
+                            }
+                        }.getOrNull()
+                        secondResult = second
+                        val choice = when {
+                            second == null -> SpeechReview.Choice.ORIGINAL
+                            quietProof != null -> SpeechReview.Choice.REVIEW
+                            vetoOnly -> review.vetoOnly(second)
+                            else -> review.chooseDecoded(second, aligned != null, playback)
+                        }
+                        when (choice) {
+                            SpeechReview.Choice.SKIP -> {
+                                DiagnosticsHelper.log("两次识别的操作目标不一致，未执行")
+                                continue
+                            }
+                            SpeechReview.Choice.ORIGINAL -> {
+                                if (!vetoOnly) fallbackCheck = review.fallbackCheck(second)
+                                null
+                            }
+                            SpeechReview.Choice.REVIEW -> second
+                        }
+                    } else null
+                    val personal = if (decodedAgain == null && referenceAudio != null)
+                        review?.verifyReference(references, referenceAudio, playback, secondResult) else null
+                    val acoustic = if (decodedAgain == null && personal == null && cue != null)
+                        review?.acoustic(cue, secondResult, playback) else null
+                    if (personal != null || acoustic != null) {
+                        reviewedSamples = primary
+                        fallbackCheck = null
+                    }
+                    val recovered = decodedAgain ?: personal?.phrase ?: acoustic
+                    val text = if (rejectLocal) "" else recovered ?: original
+                    val seg = (if (recovered != null) reviewedSamples else primary) ?: continue
                     val asrMs = (System.nanoTime() - t0) / 1_000_000L
                     if (!recording) break
-                    if (text.isNotBlank()) {
+                    if (cloudTurn || text.isNotBlank()) {
                         val clean = text.replace(" ", "")
                         if (sessionGeneration != loopGeneration) break
                         val utteranceId = loopSession.utteranceId(++utteranceSeq)
-                        val numberRequest = NumberReviewContext.Request(utteranceId, loopGeneration,
-                            VoiceControlService.numberReviewSnapshot())
+                        val numberRequest = NumberReviewContext.Request(utteranceId, loopGeneration, heardTargets)
                         // 二审在识别线程运行，结果与本句一起送主线程，避免卡住 UI 或串到下一句。
                         // 门控（2026-09-30 M3 统一入口）：增强关闭/听写内容/说法录入/长按待命
                         // 不请求——这些模式永远不会走到音量采纳分支，白等最多 2.5s IPC 无意义。
@@ -1476,9 +1760,10 @@ class VoiceService : Service() {
                         // 资格隔离：本句无旧音量二审资格（volGate=false）时，即使远程返回了
                         // inc/dec（shadow 路径顺带算出的二分类输出），也剥离其采纳资格——
                         // dispatchMatched 的音量分支只应消费有资格句的判决
+                        val loggedText = if (assistantActive || LabPolicy.request(clean) != null) "助手话语" else clean
                         if (decision != null) {
-                            Log.i(TAG, "AUDIO_DECISION [$utteranceId] 候选原文=[$clean] 判决=${decision.decision} conf=${decision.confidence} latency=${decision.latencyMs}ms fallback=${decision.fallbackReason} volQualified=$volGate")
-                            DiagnosticsHelper.log("二审候选[$utteranceId]：[$clean] → ${decision.decision ?: "回退:${decision.fallbackReason}"} conf=${decision.confidence} ${decision.latencyMs}ms volQ=$volGate")
+                            Log.i(TAG, "AUDIO_DECISION [$utteranceId] 候选原文=[$loggedText] 判决=${decision.decision} conf=${decision.confidence} latency=${decision.latencyMs}ms fallback=${decision.fallbackReason} volQualified=$volGate")
+                            DiagnosticsHelper.log("二审候选[$utteranceId]：[$loggedText] → ${decision.decision ?: "回退:${decision.fallbackReason}"} conf=${decision.confidence} ${decision.latencyMs}ms volQ=$volGate")
                             DiagnosticsHelper.log("耗时[$utteranceId] asr=${asrMs}ms 二审=${decision.latencyMs}ms")
                         } else if (asrMs > 1500L) {
                             // M4 耗时观测：仅慢句留痕（诊断缓冲有限，正常句不刷屏）
@@ -1488,27 +1773,114 @@ class VoiceService : Service() {
                         // dispatch/lastMatch；诊断与使用记录留痕供后续离线对照（任务书 §D3）
                         decision?.m6Top?.let { top ->
                             val t = top.joinToString(" ") { "${it.first}:${"%.3f".format(it.second)}" }
-                            DiagnosticsHelper.log("M6候选[$utteranceId]: [$clean] $t（待旧链路由）")
-                            Log.i(TAG, "M6_SHADOW [$utteranceId] [$clean] $t")
+                            DiagnosticsHelper.log("M6候选[$utteranceId]: [$loggedText] $t（待旧链路由）")
+                            Log.i(TAG, "M6_SHADOW [$utteranceId] [$loggedText] $t")
                         }
                         decision?.cursorTop?.let { top ->
-                            DiagnosticsHelper.log("光标候选[$utteranceId]: [$clean] $top head=${decision.cursorHeadUs}us（待旧链与焦点检查）")
+                            DiagnosticsHelper.log("光标候选[$utteranceId]: [$loggedText] $top head=${decision.cursorHeadUs}us（待旧链与焦点检查）")
                         }
                         val auditCapture = SpeechAudit.Capture(audioDurationMs = seg.size * 1000L / SAMPLE_RATE,
+                            estimatedTailMs = estimatedTailMs, segmentAtMs = segmentAtMs,
                             asrMs = asrMs, volumeRequested = reviewPlan.volume, m6Requested = reviewPlan.m6,
                             reviewWaitMs = reviewWaitMs, queuedAtMs = SystemClock.elapsedRealtime(),
-                            enhancedAtRecognition = enhancedAtRecognition, modeAtRecognition = recognitionMode)
+                            enhancedAtRecognition = enhancedAtRecognition, modeAtRecognition = recognitionMode,
+                            playbackRules = playback.takeIf { BuildConfig.DEBUG && review != null },
+                            primaryRechecked = (aligned != null && reviewedSamples === aligned)
+                                .takeIf { BuildConfig.DEBUG && review != null },
+                            recheckUsed = (recovered != null).takeIf { BuildConfig.DEBUG && review != null },
+                            originalHearing = quietProof?.original ?: first.takeIf { recovered != null && it.isNotBlank() },
+                            referenceUsed = personal != null)
+                        if (cloudTurn) {
+                            // 本机解码只作保底。云端和本机共用原口令、编号、网格及听写的唯一入口。
+                            cloud.accept(text) dispatch@{ selected, editor ->
+                                if (audioRecord !== recorder || !isSessionCurrent(loopGeneration)) return@dispatch
+                                val word = selected.replace(" ", "")
+                                if (word.isBlank()) return@dispatch
+                                val exit = word.contains(CMD_EXIT)
+                                if (!exit && (recognitionMode != speechAuditMode() ||
+                                    heardGrid !== VoiceControlService.gridSnapshot() ||
+                                    heardPage !== VoiceControlService.motionPage() ||
+                                    heardTargets != VoiceControlService.numberReviewSnapshot())) return@dispatch
+                                if (primary != null && SpeechFiller.reject(word,primary)) return@dispatch
+                                val same = word == clean
+                                onRecognized(word, if (same) decision else null, utteranceId, numberRequest,
+                                    auditCapture.copy(asrMs = SystemClock.elapsedRealtime() - segmentAtMs,
+                                        queuedAtMs = SystemClock.elapsedRealtime()), rawText = selected,
+                                    heardPage = heardPage, labEditor = editor, heardFocus = heardFocus)
+                            }
+                            continue
+                        }
                         handler.post {
-                            if (audioRecord === recorder) onRecognized(clean, decision, utteranceId, numberRequest, auditCapture, rawText = text)
+                            if (audioRecord !== recorder) return@post
+                            val currentGrid = VoiceControlService.gridSnapshot()
+                            if (heardGrid !== currentGrid && recognitionMode == "ordinary" && speechAuditMode() == "ordinary" &&
+                                GridNumberRouting.staleTarget(clean, heardGrid, currentGrid, currentMatcher())) {
+                                DiagnosticsHelper.log("网格已改变，忽略旧目标")
+                                return@post
+                            }
+                            val prefixEdit = recovered != null && review?.onset(playback) == SpeechReview.Onset.EDIT_PREFIX
+                            val focusedEdit = recovered != null &&
+                                (prefixEdit || currentMatcher().literal(clean)?.action in reviewedEdits)
+                            if (recovered != null) {
+                                if (!ordinaryMicrophone() || mediaActive() != playback || sessionGeneration != loopGeneration) return@post
+                                // 所有操作，包括屏幕同名文字优先的回退，都必须先通过本句的页面校验。
+                                if (cloudRevision != LabSettings.speechRevision ||
+                                    !scene.permits(clean, currentGrid, VoiceControlService.numberReviewSnapshot(),
+                                        VoiceControlService.motionPage(), utteranceId == "$sessionTag-u$utteranceSeq",
+                                        SystemClock.elapsedRealtime(), recentMotion,
+                                        (lastAction as? LastAction.Command)?.action, repeatTask != null)) return@post
+                                val confirmation = scene.review(first, currentMatcher(), normalVolume)
+                                val quietTarget = quietProof
+                                if (quietTarget != null || personal != null || acoustic != null) {
+                                    if (speechAuditMode() != "ordinary" || lab?.entered == true || cloudActive ||
+                                        VoiceControlService.shortcuts?.demonstrating == true || heardPage == null ||
+                                        currentGrid != null || utteranceId != "$sessionTag-u$utteranceSeq") return@post
+                                }
+                                if (quietTarget != null) {
+                                    if (playback || !quietTarget.stillValid(currentMatcher(),
+                                            VoiceControlService::noVisibleTextConflict)) return@post
+                                } else if (personal != null || acoustic != null) {
+                                    if (personal != null && confirmation.referenceCandidate(playback) != personal) return@post
+                                    if (acoustic != null && confirmation.acoustic(cue, secondResult, playback) != acoustic) return@post
+                                    if ((acoustic != null || personal == CommandAcoustics.Word.DOUBLE || focusedEdit) &&
+                                        !VoiceControlService.noVisibleTextConflict(first)) {
+                                        onRecognized(first, decision, utteranceId, numberRequest,
+                                            auditCapture.copy(originalHearing = null, referenceUsed = false, recheckUsed = false),
+                                            heardPage = heardPage, heardFocus = heardFocus)
+                                        return@post
+                                    }
+                                } else if (!confirmation.needed() || confirmation.chooseDecoded(clean, aligned != null,
+                                        playback) != SpeechReview.Choice.REVIEW) return@post
+                                if (focusedEdit && !VoiceControlService.hasFocusedEditableForCursor()) return@post
+                                if (clean == "重置" &&
+                                    sessionTiming?.canResetAt(SystemClock.elapsedRealtime(), BuildConfig.DEBUG) != true) return@post
+                                if (focusedEdit &&
+                                    (heardFocus == null || heardFocus != VoiceControlService.labService()?.labFocusEpoch ||
+                                        utteranceId != "$sessionTag-u$utteranceSeq" || assistantActive || lab?.entered == true)) return@post
+                                DiagnosticsHelper.log("短句补识：${auditCapture.audioDurationMs}ms")
+                            }
+                            onRecognized(clean, decision, utteranceId, numberRequest, auditCapture,
+                                rawText = text, fallbackCheck = fallbackCheck, heardPage = heardPage,
+                                heardFocus = heardFocus, focusedEdit = focusedEdit)
                         }
                     }
                 }
+                if (cloud.active) cloud.tick(n, v.isSpeechDetected())
             }
         } catch (e: Exception) {
             Log.e(TAG, "识别循环异常", e)
             if (recording) readFailure = "识别循环异常 ${e.javaClass.simpleName}"
         } finally {
-            VoiceService.liveAmplitude = 0f
+            preview?.let {
+                it.close()
+                if (it.started > 0 && applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
+                    Log.i(TAG, "句尾提前识别 本次提交=${it.started} 完整匹配=${it.reused}")
+            }
+            samplesForTest.close()
+            cloud.close()
+            soft.reset()
+            timeline.reset()
+            if (softVad.isInitialized()) runCatching { softVad.value?.release() }
             val failure = readFailure
             if (failure != null && recording && sessionGeneration == loopGeneration) {
                 DiagnosticsHelper.log("录音链路中断：$failure；停止会话并释放麦克风")
@@ -1522,18 +1894,31 @@ class VoiceService : Service() {
 
     private fun onRecognized(text: String, decision: AudioDecisionOutcome? = null, utteranceId: String = "",
                              numberRequest: NumberReviewContext.Request? = null,
-                             auditCapture: SpeechAudit.Capture? = null, rawText: String = text) {
+                             auditCapture: SpeechAudit.Capture? = null, rawText: String = text,
+                             fallbackCheck: SpeechReview.FallbackCheck? = null, heardPage: Any? = null,
+                             labEditor: VoiceControlService.LabEditor? = null, heardFocus: Long? = null,
+                             focusedEdit: Boolean = false) {
         // 会话已结束（看门狗/静音/退出已释放）→ 忽略识别线程队列里残留的结果，避免退出后还触发动作
         if (!recording) return
         if (numberRequest != null && numberRequest.generation != sessionGeneration) return
         if (stopExpiredSession()) return
+        // 只接真实口述，先于小助手与屏幕同名按钮。听写、长按、录入口令均保留各自的原义。
+        if (BuildConfig.DEBUG && !stopRequested && numberRequest != null && auditCapture != null &&
+            text.startsWith("重置") && resetRound(text, auditCapture, utteranceId)) return
+        var operation = text
+        if (numberRequest != null && auditCapture?.modeAtRecognition == "ordinary" &&
+            runCatching { labCommand(text,heardPage,heardFocus) { operation = it } }.getOrElse {
+                stopLab()
+                VoiceControlService.updateBar("实验室已停止")
+                true
+            }) return
         SessionState.lastText = text
         // 自定义说法录入（v0.39.0）：第一句原文到手立即还麦，绑定页轮询取走确认绑定
         if (captureArmed) {
             captureArmed = false
             lastCaptured = text
             Log.i(TAG, "CAPTURE 说法已捕获：[$text]")
-            VoiceControlService.updateBar("已听到：$text，回页面确认绑定")
+            VoiceControlService.updateBar("请确认口令")
             releaseAndStop("说法录入完成")
             return
         }
@@ -1552,11 +1937,12 @@ class VoiceService : Service() {
                 speechAssetFingerprint, SystemClock.elapsedRealtime())
         }.getOrNull()
         UsageLog.batchUpdates {
-            try { handleRecognized(text, utteranceId, rawText, auditCapture?.modeAtRecognition) } finally {
+            try { handleRecognized(operation, utteranceId, rawText, auditCapture?.modeAtRecognition,
+                fallbackCheck, labEditor, focusedEdit, heardFocus, auditCapture?.originalHearing) } finally {
                 if (decision != null) {
                     val disposition = currentDecisionDisposition ?: "本句未采纳声音改判或救回"
                     val label = currentDecisionLabel ?: "未参与"
-                    // 全局lastMatch可能还是上一句话；账目只取本句，不能拿旧✅充当新句结果。
+                    // 全局lastMatch可能还是上一句话；账目只取本句，不能拿旧结果充当新句结果。
                     val ownResult = if (utteranceId.isNotBlank()) UsageLog.all().lastOrNull { it.uid == utteranceId }?.text
                         else SessionState.lastMatch
                     val finalResult = ownResult?.takeIf { it.isNotBlank() } ?: "本句未记录动作结果"
@@ -1582,7 +1968,11 @@ class VoiceService : Service() {
         // 2026-10-03：单句反馈留在胶囊/记录，不再推进主页完成态或安排1.2秒回切。
     }
 
-    private fun handleRecognized(text: String, utteranceId: String, rawText: String, heardMode: String?) {
+    private fun handleRecognized(text: String, utteranceId: String, rawText: String, heardMode: String?,
+                                 fallbackCheck: SpeechReview.FallbackCheck?, labEditor: VoiceControlService.LabEditor?,
+                                 focusedEdit: Boolean, heardFocus: Long?, originalHearing: String?) {
+        // 新一句可能直接进听写、文字点击或快捷操作，未必经过固定动作分发。
+        VoiceControlService.cancelSwipeCheck()
         Log.i(TAG, "识别结果[$utteranceId]: $text")
         // Give the recorder its controls before dictation, long press and ordinary command routing.
         val recorder = VoiceControlService.shortcuts
@@ -1601,11 +1991,11 @@ class VoiceService : Service() {
             else -> null
         }
         if (textEdit != CommandRouting.Decision.IgnoreCursorMove)
-            updateNotification("🔴 会话中 · 你说：${text.take(15)}")
+            updateNotification(if (dictation != null) "听写中" else "你说：${FeedbackText.plain(text).take(15)}")
         // 使用记录（v0.57.0）：每句识别原文先落一条，本句后续 lastMatch 赋值自动关联同条；
-        // 未触发操作的句子（语气词/未命中）显示「未触发操作」——用户可对出「说了什么被听成什么」。
+        // 补听选了另一条操作时，也保留主识别原文，便于逐句对照。
         // v0.58：带 utteranceId 关联（同文本连说两遍不再串条目）
-        UsageLog.appendHeard(text, utteranceId)
+        UsageLog.appendHeard(originalHearing ?: text, utteranceId)
 
         // 长按待命模式优先：数字→长按编号 / 中间→长按屏幕 / 退出→取消长按（不结束会话）
         if (longPressMode) {
@@ -1624,6 +2014,19 @@ class VoiceService : Service() {
             currentSpeechAudit?.planned(CommandRouting.Decision.IgnoreCursorMove)
             return
         }
+        // 数量不合法时保留本次听写，便于直接重说。识别期间换过输入框也不追到新框去改。
+        if (textEdit == CommandRouting.Decision.InvalidDeletion) {
+            currentSpeechAudit?.planned(textEdit)
+            executeTextEdit(textEdit)
+            return
+        }
+        if ((textEdit is CommandRouting.Decision.DeleteCharacters || textEdit is CommandRouting.Decision.Replace) &&
+            heardFocus != null && heardFocus != VoiceControlService.labService()?.labFocusEpoch) {
+            currentSpeechAudit?.rejected("editor_changed")
+            VoiceControlService.warnBar(FeedbackText.EDITOR_CHANGED)
+            SessionState.lastMatch = "→ ${FeedbackText.EDITOR_CHANGED}（未修改）"
+            return
+        }
 
         // 听写模式（v0.40.0）：本句为听写内容——写进输入框后自动回到普通命令聆听。
         // 普通内容直接落笔；完整编辑口令走同一个编辑执行器。
@@ -1636,7 +2039,7 @@ class VoiceService : Service() {
             dictationMode = false
             when (dictation) {
                 is CommandRouting.DictationContentDecision.CancelDictation -> {
-                    VoiceControlService.updateBar("🎤 已取消输入")
+                    VoiceControlService.updateBar("已取消")
                     SessionState.lastMatch = "→ 已取消输入"
                     return
                 }
@@ -1647,7 +2050,7 @@ class VoiceService : Service() {
                     dictationMode = true
                     handler.removeCallbacks(dictationTimeoutRunnable)
                     handler.postDelayed(dictationTimeoutRunnable, 12_000L)
-                    VoiceControlService.updateBar("✍️ 继续听写（说完停顿即填入）")
+                    VoiceControlService.setBarStatus("听写中")
                     SessionState.lastMatch = "→ 继续听写"
                     return
                 }
@@ -1655,7 +2058,7 @@ class VoiceService : Service() {
                     // v0.56.25 连环坑：内容句恰好是文字编辑命令（删除/清空/光标移动）→ 按编辑执行，
                     // 不作为文字落笔。此处只报文案；**执行走下方正常命令链**（strict 必中该编辑词）——
                     // 保持既有 fall-through 语义，勿加 return
-                    VoiceControlService.updateBar("✂️ 编辑（听写中）：${dictation.word}")
+                    VoiceControlService.updateBar(dictation.word)
                     SessionState.lastMatch = "→ 听写中执行编辑：${dictation.word}"
                 }
                 is CommandRouting.DictationContentDecision.ApplyTextEdit -> {
@@ -1669,16 +2072,20 @@ class VoiceService : Service() {
                     val personalWords = CustomVocab.all(applicationContext)
                     val personalText = CustomVocab.correctText(input, personalWords)
                     val corrected = dictationTerms?.correct(personalText, personalWords) ?: personalText
-                    if (corrected != input) Log.i(TAG, "听写纠错: [$input] -> [$corrected]")
+                    if (corrected != input) Log.i(TAG, "听写已使用词典纠错")
                     val editor = armedEditor
-                    val ok = if (editor == null) VoiceControlService.textInsert(corrected)
-                        else VoiceControlService.insertWithKeyboard(editor, corrected)
+                    val ok = when {
+                        labEditor != null -> VoiceControlService.labService()?.labInsert(labEditor,corrected) == true
+                        editor != null -> VoiceControlService.insertWithKeyboard(editor,corrected)
+                        else -> VoiceControlService.textInsert(corrected)
+                    }
                     val status = when {
                         !ok -> "未找到输入框"
-                        editor != null -> "已交给输入框"
+                        editor != null -> "已提交至输入框"
                         else -> "已输入"
                     }
-                    VoiceControlService.updateBar(if (ok) "✍️ $status：${corrected.take(12)}" else "⚠️ $status")
+                    if (ok) VoiceControlService.updateBar(if (editor != null) "已提交" else "已输入")
+                    else VoiceControlService.warnBar(status)
                     SessionState.lastMatch = if (ok) "→ $status「$corrected」" else "→ $status"
                     if (ok) {
                         noteUserActionDispatched()   // 输入框内容已变，旧重复的点击目标可能失效
@@ -1696,7 +2103,7 @@ class VoiceService : Service() {
             Log.i(TAG, "忽略已停用的点击说法")
             return
         }
-        if (text in NOISE_WORDS) {
+        if (text in NOISE_WORDS || SpeechFiller.onlyFillers(text) && currentMatcher().literal(text) == null) {
             Log.i(TAG, "忽略语气词: [$text]")
             return
         }
@@ -1714,10 +2121,6 @@ class VoiceService : Service() {
         // 「继续」只在分段提醒窗口内接受。无论何时确认，最后截止都由会话开始时间计算。
         if (textEdit == null && text.contains(CMD_CONTINUE)) {
             handleExtendSession()
-            if (recording) {
-                handler.removeCallbacks(barResetRunnable)
-                handler.postDelayed(barResetRunnable, 1500L)
-            }
             return
         }
 
@@ -1732,15 +2135,7 @@ class VoiceService : Service() {
         // **整句静默**——实测「输入」会掉进 contains 反向匹配被「清空输入」劫持、
         // 执行失败报「未找到输入框」；无框页面说触发词没有任何合理意图。
         if (shouldArmDictation(text, currentMatcher())) {
-            keyboardTarget = null
-            if (!VoiceControlService.hasVisibleEditable()) {
-                keyboardTarget = VoiceControlService.currentKeyboardEditor() ?: return
-            }
-            dictationMode = true
-            handler.removeCallbacks(dictationTimeoutRunnable)
-            handler.postDelayed(dictationTimeoutRunnable, 12_000L)
-            VoiceControlService.updateBar("✍️ 请说出内容，停顿即填入")
-            SessionState.lastMatch = "→ 听写中（说完停顿即填入）"
+            armDictation()
             return
         }
 
@@ -1755,11 +2150,24 @@ class VoiceService : Service() {
             lastActionPresent = lastAction != null,
             visibleLabelCount = if (VoiceControlService.isLabelsVisible())
                 VoiceControlService.visibleLabelCount() else null,
-            gridCellCount = VoiceControlService.GRID_COLS * VoiceControlService.GRID_ROWS,
+            gridCellCount = VoiceControlService.gridCellCount(),
+            sliderNumbers = VoiceControlService.numberReviewSnapshot()?.sliderNumbers.orEmpty(),
         )
         val plan = textEdit ?: CommandRouting.planCommand(text, planCtx, currentMatcher())
         currentSpeechAudit?.planned(plan)
+        if (plan is CommandRouting.Decision.TapNumber && plan.restored ||
+            plan is CommandRouting.Decision.LongPressNumber && plan.restored) {
+            val reason = NumberReviewContext.targetRejection(currentNumberRequest,
+                NumberReviewContext.Live("$sessionTag-u$utteranceSeq", sessionGeneration, false,
+                    recording && !stopRequested, heardMode == "ordinary" && speechAuditMode() == "ordinary",
+                    VoiceControlService.numberReviewSnapshot()))
+            if (reason != null) {
+                currentSpeechAudit?.rejected(reason)
+                return
+            }
+        }
         when (plan) {
+            CommandRouting.Decision.IgnoreNumber -> currentSpeechAudit?.ignored("unconfirmed_number")
             is CommandRouting.Decision.TextEdit -> executeTextEdit(plan)
             is CommandRouting.Decision.Repeat -> {
                 if (plan.recovered) {
@@ -1769,14 +2177,15 @@ class VoiceService : Service() {
             }
             is CommandRouting.Decision.GridLongPress -> {
                 val ok = VoiceControlService.longPressGridCell(plan.cell)
+                currentSpeechAudit?.dispatched(SpeechAudit.Route.from(plan), ok)
                 if (ok) {
                     noteUserActionDispatched()   // 新命令取消旧重复（防旧点击在新页面继续执行）
                     VoiceControlService.lastGridTapPoint?.let { p ->
                         lastAction = LastAction.LongPressPoint(p.first, p.second)
                     }
                 }
-                VoiceControlService.updateBar(if (ok) "⚡ 长按第 ${plan.cell} 格" else "🎤 识别：$text")
-                SessionState.lastMatch = if (ok) "→ 长按第 ${plan.cell} 格 ✅" else "→ 长按第 ${plan.cell} 格"
+                if (ok) VoiceControlService.updateBar("长按 ${plan.cell}")
+                SessionState.lastMatch = FeedbackText.outcome("长按第 ${plan.cell} 格", ok)
             }
             is CommandRouting.Decision.GridTapCell -> {
                 if (plan.restored) {
@@ -1784,6 +2193,7 @@ class VoiceService : Service() {
                 }
                 val note = if (plan.restored) "（编号校正）" else ""
                 val ok = VoiceControlService.tapGridCell(plan.cell)
+                currentSpeechAudit?.dispatched(SpeechAudit.Route.from(plan), ok)
                 if (ok) {
                     noteUserActionDispatched()
                     // 记住网格点击的落点，「重复一次」可在同一位置再点（用户明确指令，非自动重试）
@@ -1791,14 +2201,48 @@ class VoiceService : Service() {
                         lastAction = LastAction.TapPoint(p.first, p.second)
                     }
                 }
-                VoiceControlService.updateBar(if (ok) "⚡ 点击第 ${plan.cell} 格$note" else "⚠️ 第 ${plan.cell} 格未执行")
-                SessionState.lastMatch = if (ok) "→ 点击第 ${plan.cell} 格 ✅$note" else "→ 点击第 ${plan.cell} 格：未执行$note"
+                if (ok) VoiceControlService.updateBar("点击 ${plan.cell}")
+                else VoiceControlService.warnBar("第 ${plan.cell} 格未执行")
+                SessionState.lastMatch = FeedbackText.outcome("点击第 ${plan.cell} 格", ok, note)
+            }
+            is CommandRouting.Decision.AdjustSlider -> adjustSlider(plan)
+            CommandRouting.Decision.IgnoreAdjustment -> {
+                currentSpeechAudit?.ignored("incomplete_adjustment")
+                if (planCtx.sliderNumbers.isNotEmpty()) {
+                    VoiceControlService.updateBar("请在「增加」或「降低」后说出编号")
+                }
+            }
+            is CommandRouting.Decision.LayoutGrid -> {
+                val shape = VoiceControlService.layoutGrid(plan.request)
+                val message = when {
+                    shape != null -> "${shape.columns} 列 × ${shape.rows} 行（共 ${shape.count} 格）"
+                    !VoiceControlService.isReady() -> "无障碍服务未连接"
+                    plan.request.resolve(VoiceGrid.DEFAULT, false) == null -> "请指定网格行列数\n最多 ${VoiceGrid.MAX_CELLS} 格"
+                    else -> "网格未能显示"
+                }
+                if (shape != null) {
+                    noteUserActionDispatched()
+                    lastAction = null
+                }
+                VoiceControlService.updateBar(if (shape != null) "${shape.count} 格" else message)
+                SessionState.lastMatch = "→ $message"
+            }
+            CommandRouting.Decision.IgnoreGridNumber -> {
+                currentSpeechAudit?.ignored("incomplete_grid_command")
+                VoiceControlService.updateBar(FeedbackText.GRID_EXAMPLE)
+                SessionState.lastMatch = "→ 网格口令不明确（未执行）"
             }
             is CommandRouting.Decision.GridZoom -> {
                 val ok = VoiceControlService.zoomGrid(plan.cell)
-                if (ok) noteUserActionDispatched()   // 缩放改变网格层级，旧重复的点位已失效
-                VoiceControlService.updateBar(if (ok) "⚡ 缩放到第 ${plan.cell} 格" else "⚠️ 已到最小格，无法再缩")
-                SessionState.lastMatch = if (ok) "→ 缩放到第 ${plan.cell} 格 ✅" else "→ 已到最小格"
+                currentSpeechAudit?.dispatched(SpeechAudit.Route.from(plan), ok)
+                if (ok) {
+                    noteUserActionDispatched()
+                    lastAction = null // 缩放后不能重复上一层的点击或重新打开全屏网格。
+                }
+                val message = FeedbackText.gridZoom(plan.cell, planCtx.gridCellCount, planCtx.gridShowing,
+                    VoiceControlService.gridAtMinimum(), ok)
+                VoiceControlService.updateBar(message)
+                SessionState.lastMatch = "→ " + if (ok) "已细分第 ${plan.cell} 格" else message.substringBefore('\n')
             }
             is CommandRouting.Decision.TapNumber -> {
                 if (plan.restored) {
@@ -1831,7 +2275,7 @@ class VoiceService : Service() {
                 }
                 result.rejection?.let { DiagnosticsHelper.log("数字复核拒绝[$utteranceId]: $it") }
                 if (result.correction == null && result.rejection?.startsWith("number_") == true) {
-                    currentDecisionLabel = "声音有分歧或无把握，保留编号 $tapTarget"
+                    currentDecisionLabel = "复核未确认（保留编号 $tapTarget）"
                     currentDecisionDisposition = "数字改号未采用：${result.rejection}；实际编号=$tapTarget"
                 }
                 val ok = result.dispatched
@@ -1839,8 +2283,9 @@ class VoiceService : Service() {
                     noteUserActionDispatched()
                     lastAction = LastAction.TapLabel(tapTarget)
                 }
-                VoiceControlService.updateBar(if (ok) "⚡ 点击编号 $tapTarget$note" else "⚠️ 编号 $tapTarget 未执行")
-                SessionState.lastMatch = if (ok) "→ 点击编号 $tapTarget ✅ 已执行$note" else "→ 点击编号 $tapTarget：未执行$note"
+                if (ok) VoiceControlService.updateBar("点击 $tapTarget")
+                else VoiceControlService.warnBar("编号 $tapTarget 未执行")
+                SessionState.lastMatch = FeedbackText.outcome("点击编号 $tapTarget", ok, note)
             }
             is CommandRouting.Decision.LongPressNumber -> {
                 // 2026-09-30：doLongPressLabel 已同步化（越界/无窗口同步返回 false），
@@ -1853,8 +2298,9 @@ class VoiceService : Service() {
                         lastAction = LastAction.LongPressPoint(p.first, p.second)
                     }
                 }
-                VoiceControlService.updateBar(if (ok) "⚡ 长按编号 ${plan.number}" else "⚠️ 长按编号 ${plan.number} 未执行")
-                SessionState.lastMatch = if (ok) "→ 长按编号 ${plan.number} ✅" else "→ 长按编号 ${plan.number}：未执行"
+                if (ok) VoiceControlService.updateBar("长按 ${plan.number}")
+                else VoiceControlService.warnBar("编号 ${plan.number} 未执行")
+                SessionState.lastMatch = FeedbackText.outcome("长按编号 ${plan.number}", ok)
             }
             is CommandRouting.Decision.LongPressText -> {
                 val target = plan.target
@@ -1863,8 +2309,8 @@ class VoiceService : Service() {
                     lastAction = VoiceControlService.lastLongPressPoint?.let { p ->
                         LastAction.LongPressPoint(p.first, p.second)
                     }
-                    VoiceControlService.updateBar("⚡ 长按「$target」")
-                    SessionState.lastMatch = "→ 长按「$target」 ✅"
+                    VoiceControlService.updateBar(FeedbackText.target(target, hold = true))
+                    SessionState.lastMatch = "→ 长按「$target」"
                 } else {
                     // 长按文字失败 → 回退精确命令（「按住不动」这类无参长按）
                     val strict = currentMatcher().matchStrictDetailed(text)
@@ -1890,42 +2336,34 @@ class VoiceService : Service() {
             }
             is CommandRouting.Decision.DispatchCommand -> {
                 Log.i(TAG, "匹配: [$text] -> ${plan.matchedWord} (${plan.method})")
-                dispatchMatched(plan.match)
+                dispatchMatched(plan.match, focusedEdit = focusedEdit)
             }
             is CommandRouting.Decision.TapText -> {
-                val explicit = CommandRouting.isExplicitTextTap(text)
-                var target = plan.target
-                var tapStatus = VoiceControlService.tapTextDetailed(target)
-                if (!explicit && tapStatus == SilentCommandRecovery.TextTapStatus.NOT_FOUND) {
-                    val corrected = currentMatcher().resolveClosest(target, APP_HOTWORDS)
-                    if (corrected != null && corrected != target) {
-                        target = corrected
-                        tapStatus = VoiceControlService.tapTextDetailed(target)
-                    }
-                }
+                val (target, tapStatus, fallback) = SpokenTargetRouting.standard.resolve(
+                    text, plan, currentMatcher(), VoiceControlService::tapTextDetailed,
+                )
                 currentSpeechAudit?.textTap(tapStatus)
                 if (tapStatus == SilentCommandRecovery.TextTapStatus.DISPATCHED) {
                     noteUserActionDispatched()
-                    VoiceControlService.updateBar("⚡ 点击「$target」")
-                    SessionState.lastMatch = "→ 点击「$target」 ✅"
+                    VoiceControlService.updateBar(FeedbackText.target(target))
+                    SessionState.lastMatch = "→ 点击「$target」"
                     // 文字点击成功也登记为可重复（v0.55）：媒体播放器里「暂停」就是文字点击
                     lastAction = VoiceControlService.lastTextTapPoint?.let { p ->
                         LastAction.TapPoint(p.first, p.second)
                     }
-                } else if (explicit) {
-                    // 点名后不能再把失败的文字点击猜成其他动作。
-                    Log.i(TAG, "指定文字未执行: [$text]")
-                    DiagnosticsHelper.log("指定文字未执行: $text")
+                } else if (fallback == null) {
+                    Log.i(TAG, "文字目标未执行，不再改猜: [$text] -> [$target] $tapStatus")
+                    DiagnosticsHelper.log("文字目标未执行: $text → $target ($tapStatus)")
                 } else {
-                    // 裸短句也可能是语音指令，保留原来的恢复流程。
-                    val fuzzyResult = matchFuzzyOutcomeSafely(text)
+                    // 使用与应用名同场比较过的结果，不能再从旧规则重新猜一次。
+                    val fuzzyResult = matchFuzzyOutcomeSafely(text, fallback)
                     // 2026-10-01：完整“数字+号”在文字目标不存在时恢复编号语义。
                     // 标准显示编号的模糊误路由可替换；绑定/其他动作/歧义不抢。
                     if (tryNumberSuffixRecovery(plan, text, utteranceId, tapStatus, fuzzyResult)) return
                     val fuzzy = fuzzyResult.match.takeUnless { fuzzyResult.ambiguous }
                     if (fuzzy != null) {
                         Log.i(TAG, "匹配: [$text] -> ${fuzzy.matchedWord} (${fuzzy.method})")
-                        dispatchMatched(fuzzy)
+                        dispatchMatched(fuzzy, fallbackCheck)
                     } else {
                         if (tryM6Recovery(plan, text, utteranceId, tapStatus, fuzzyResult)) return
                         if (tryNumberRecovery(plan, text, utteranceId, tapStatus, fuzzyResult)) return
@@ -1942,10 +2380,10 @@ class VoiceService : Service() {
                     // 编号候选歧义（「点七六」范围内 76 与 6 都合法）：明确反馈并结束本句，
                     // 绝不落入文字点击/模糊匹配重新猜目标（原 resolveTapForExecution 语义）
                     DiagnosticsHelper.log("编号歧义[$utteranceId]: $text -> ${plan.original}/${plan.alternative}; 范围=${plan.range}")
-                    VoiceControlService.updateBar("⚠️ 编号不明确，请说「第${plan.alternative}个」或完整编号")
-                    SessionState.lastMatch = "→ 编号 ${plan.original}/${plan.alternative} 不明确，未执行"
-                    handler.removeCallbacks(barResetRunnable)
-                    handler.postDelayed(barResetRunnable, 1500L)
+                    VoiceControlService.warnBar(if (planCtx.gridShowing)
+                        "请说「点击第${plan.alternative}格」"
+                    else "请说完整编号")
+                    SessionState.lastMatch = "→ 编号 ${plan.original}/${plan.alternative} 不明确（未执行）"
                     return
                 }
                 // 词表同分歧义：不按词表顺序替用户拍板，也不许文字点击/拼音模糊重猜。静默忽略留痕。
@@ -1959,7 +2397,7 @@ class VoiceService : Service() {
                 val fuzzy = fuzzyResult.match.takeUnless { fuzzyResult.ambiguous }
                 if (fuzzy != null) {
                     Log.i(TAG, "匹配: [$text] -> ${fuzzy.matchedWord} (${fuzzy.method})")
-                    dispatchMatched(fuzzy)
+                    dispatchMatched(fuzzy, fallbackCheck)
                 } else {
                     if (tryM6Recovery(plan, text, utteranceId,
                             SilentCommandRecovery.TextTapStatus.NOT_ATTEMPTED, fuzzyResult)) return
@@ -1974,14 +2412,38 @@ class VoiceService : Service() {
                 }
             }
         }
-
-        // 横条稍后恢复为「正在聆听」
-        handler.removeCallbacks(barResetRunnable)
-        handler.postDelayed(barResetRunnable, 1500L)
     }
 
     private fun remainingUntil(deadlineMs: Long): Long =
         (deadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+
+    private fun scheduleRound(timing: SessionTiming) {
+        handler.removeCallbacks(hardStopRunnable)
+        handler.postDelayed(hardStopRunnable, remainingUntil(timing.hardDeadlineMs))
+        scheduleSegment(timing)
+        getSharedPreferences("app", MODE_PRIVATE).edit()
+            .putLong(KEY_SESSION_ACTIVE_SINCE, System.currentTimeMillis()).apply()
+    }
+
+    private fun resetRound(text: String, capture: SpeechAudit.Capture, uid: String): Boolean {
+        // 与录音线程的到期检查互斥。只更换计时，不重新申请麦克风。
+        val next = synchronized(this) {
+            if (!recording || stopRequested) return false
+            val previous = sessionTiming ?: return false
+            val fresh = previous.nextRound(text, capture.segmentAtMs, SystemClock.elapsedRealtime(),
+                BuildConfig.DEBUG, capture.modeAtRecognition, speechAuditMode()) ?: return false
+            sessionTiming = fresh
+            fresh
+        }
+        scheduleRound(next)
+        UsageLog.batchUpdates {
+            UsageLog.appendHeard(capture.originalHearing ?: text, uid)
+            SessionState.lastMatch = "→ 已重置（本轮 ${SessionTiming.MAX_MINUTES} 分钟）"
+        }
+        VoiceControlService.updateBar("已重置")
+        updateNotification("正在聆听")
+        return true
+    }
 
     private fun scheduleSegment(timing: SessionTiming) {
         handler.removeCallbacks(watchdogRunnable)
@@ -1996,7 +2458,7 @@ class VoiceService : Service() {
         val now = SystemClock.elapsedRealtime()
         if (!recording || !timing.expired(now)) return false
         val reason = if (now >= timing.hardDeadlineMs) "达到 ${SessionTiming.MAX_MINUTES} 分钟上限"
-            else "到确认时间，未收到「继续」"
+            else "确认超时（未收到「继续」）"
         releaseAndStop(reason)
         return true
     }
@@ -2007,8 +2469,9 @@ class VoiceService : Service() {
         when (timing?.continueAt(now) ?: SessionTiming.Continuation.EARLY) {
             SessionTiming.Continuation.EXPIRED -> stopExpiredSession()
             SessionTiming.Continuation.FINAL -> {
-                val message = "本次满 ${SessionTiming.MAX_MINUTES} 分钟会自动结束"
-                VoiceControlService.updateBar("⏳ $message")
+                val message = if (timing?.inReminderWindow(now) == true) timing.reminder(BuildConfig.DEBUG)
+                    else "本轮聆听时长为 ${SessionTiming.MAX_MINUTES} 分钟"
+                VoiceControlService.updateBar(message)
                 SessionState.lastMatch = "→ $message"
             }
             SessionTiming.Continuation.EARLY -> {
@@ -2017,19 +2480,19 @@ class VoiceService : Service() {
                     val wait = if (seconds >= 60) "${seconds / 60} 分 ${seconds % 60} 秒" else "$seconds 秒"
                     "（$wait 后提醒）"
                 }.orEmpty()
-                val message = "还没到续期时间$suffix"
-                VoiceControlService.updateBar("⏳ $message")
+                val message = "尚未到确认时间$suffix"
+                VoiceControlService.updateBar("尚未到确认时间")
                 SessionState.lastMatch = "→ $message"
             }
             SessionTiming.Continuation.ADVANCED -> {
                 checkNotNull(timing)
                 scheduleSegment(timing)
                 val untilMinute = (timing.deadlineMs - timing.startedAtMs) / SessionTiming.MINUTE_MS
-                val message = "已继续，到第 $untilMinute 分钟"
+                val message = "已继续（至第 $untilMinute 分钟）"
                 Log.i(TAG, "EXTEND 已确认 ${timing.confirmedCount}/${timing.totalConfirmations}")
-                VoiceControlService.updateBar("✅ $message")
+                VoiceControlService.updateBar("已继续")
                 SessionState.lastMatch = "→ $message"
-                updateNotification("🔴 会话中 · $message")
+                updateNotification("正在聆听")
             }
         }
     }
@@ -2041,8 +2504,17 @@ class VoiceService : Service() {
 
     private fun executeTextEdit(edit: CommandRouting.Decision.TextEdit) {
         val success = when (edit) {
-            is CommandRouting.Decision.Replace -> VoiceControlService.replaceEditableText(edit.find, edit.replacement)
-                ?.let { "已替换为「$it」" }
+            is CommandRouting.Decision.DeleteCharacters -> if (VoiceControlService.deleteCharacters(edit.count))
+                "删除 ${edit.count} 字" else null
+            CommandRouting.Decision.InvalidDeletion -> {
+                currentSpeechAudit?.rejected("invalid_delete_count")
+                VoiceControlService.warnBar("每次可删 1 至 ${CommandRouting.MAX_DELETE_COUNT} 字")
+                SessionState.lastMatch = "→ 删除字数超出范围"
+                return
+            }
+            is CommandRouting.Decision.Replace -> VoiceControlService.replaceEditableText(edit.find, edit.replacement) {
+                dictationTerms?.correct(it, CustomVocab.all(applicationContext)) ?: it
+            }?.let { "已替换为「$it」" }
             is CommandRouting.Decision.MoveCursor -> if (VoiceControlService.moveEditableCursor(edit.characters)) {
                 lastAction = LastAction.MoveCursor(edit.characters)
                 VoiceControlService.consumeActionNote() ?: "光标已移动"
@@ -2053,12 +2525,17 @@ class VoiceService : Service() {
             if (success == null) "executor_rejected" else null)
         if (success != null) {
             noteUserActionDispatched()
-            VoiceControlService.updateBar("✂️ $success")
-            SessionState.lastMatch = "→ $success ✅"
+            if (edit !is CommandRouting.Decision.MoveCursor) lastAction = null
+            VoiceControlService.updateBar(when (edit) {
+                is CommandRouting.Decision.MoveCursor -> "已移动"
+                is CommandRouting.Decision.DeleteCharacters -> success
+                else -> "已替换"
+            })
+            SessionState.lastMatch = "→ $success"
             vibrateFeedback()
         } else {
             val reason = VoiceControlService.consumeActionNote() ?: "未找到输入框"
-            VoiceControlService.updateBar("⚠️ $reason")
+            VoiceControlService.warnBar(reason)
             SessionState.lastMatch = "→ $reason"
         }
     }
@@ -2066,7 +2543,7 @@ class VoiceService : Service() {
     /** 进入长按待命模式：顶部横条提示，等待报数字或「中间」 */
     private fun enterLongPressMode() {
         longPressMode = true
-        VoiceControlService.updateBar("🔵 长按模式：说数字编号，或「中间」")
+        VoiceControlService.setBarStatus("长按模式")
         handler.removeCallbacks(longPressModeRunnable)
         handler.postDelayed(longPressModeRunnable, LONG_PRESS_MODE_TIMEOUT_MS)
     }
@@ -2076,9 +2553,6 @@ class VoiceService : Service() {
         if (!longPressMode) return
         longPressMode = false
         handler.removeCallbacks(longPressModeRunnable)
-        // 退出长按模式后，横条稍后恢复「聆听中」（与普通命令一致）
-        handler.removeCallbacks(barResetRunnable)
-        handler.postDelayed(barResetRunnable, 1500L)
     }
 
     /** 长按待命模式下处理下一句：数字→长按编号；中间→长按屏幕；退出→取消 */
@@ -2088,13 +2562,13 @@ class VoiceService : Service() {
         when (val plan = CommandRouting.planLongPressStandby(text, VoiceControlService.isGridShowing())) {
             is CommandRouting.StandbyDecision.CancelStandby -> {
                 exitLongPressMode()
-                VoiceControlService.updateBar("已退出长按模式")
+                VoiceControlService.updateBar("取消长按")
                 SessionState.lastMatch = "→ 退出长按模式"
             }
             is CommandRouting.StandbyDecision.EditCommand -> {
                 exitLongPressMode()
-                VoiceControlService.updateBar("✂️ 取消长按，执行：${plan.word}")
-                SessionState.lastMatch = "→ 取消长按，执行编辑：${plan.word}"
+                VoiceControlService.updateBar(plan.word)
+                SessionState.lastMatch = "→ ${plan.word}（已取消长按）"
                 currentMatcher().matchStrict(plan.word)?.let { dispatchMatched(it) }
             }
             is CommandRouting.StandbyDecision.PressCenter -> {
@@ -2106,9 +2580,10 @@ class VoiceService : Service() {
                         lastAction = LastAction.LongPressPoint(p.first, p.second)
                     }
                 }
-                VoiceControlService.updateBar(if (ok) "⚡ 长按屏幕中间" else "🎤 识别：$text")
-                SessionState.lastMatch = if (ok) "→ 长按屏幕中间 ✅" else "→ 长按中间"
+                if (ok) VoiceControlService.updateBar("长按中间")
+                SessionState.lastMatch = FeedbackText.outcome("长按屏幕中间", ok)
                 exitLongPressMode()
+                if (!ok) restoreBarStatus.run()
             }
             is CommandRouting.StandbyDecision.StandbyNumber -> {
                 // 网格显示时长按格子（v0.57.20：网格定位说「长按」进待命、报数字归格子），否则长按编号
@@ -2129,15 +2604,16 @@ class VoiceService : Service() {
                     }
                 }
                 val what = if (plan.gridCell) "第 ${plan.number} 格" else "编号 ${plan.number}"
-                VoiceControlService.updateBar(if (ok) "⚡ 长按$what" else "🎤 识别：$text")
-                SessionState.lastMatch = if (ok) "→ 长按$what ✅" else "→ 长按$what"
+                if (ok) VoiceControlService.updateBar("长按 ${plan.number}")
+                SessionState.lastMatch = FeedbackText.outcome("长按$what", ok)
                 exitLongPressMode()
+                if (!ok) restoreBarStatus.run()
             }
             is CommandRouting.StandbyDecision.KeepWaiting -> {
                 // 其他：保持长按模式，重新计时
                 handler.removeCallbacks(longPressModeRunnable)
                 handler.postDelayed(longPressModeRunnable, LONG_PRESS_MODE_TIMEOUT_MS)
-                VoiceControlService.updateBar("🎤 长按模式：说数字，或「中间」")
+                VoiceControlService.setBarStatus("长按模式")
             }
         }
     }
@@ -2169,8 +2645,10 @@ class VoiceService : Service() {
     private fun matchFuzzySafely(text: String): CommandMatcher.Match? =
         matchFuzzyOutcomeSafely(text).let { if (it.ambiguous) null else it.match }
 
-    private fun matchFuzzyOutcomeSafely(text: String): CommandMatcher.StrictOutcome {
-        val outcome = currentMatcher().matchFuzzyDetailed(text)
+    private fun matchFuzzyOutcomeSafely(
+        text: String,
+        outcome: CommandMatcher.StrictOutcome = currentMatcher().matchFuzzyDetailed(text),
+    ): CommandMatcher.StrictOutcome {
         if (outcome.ambiguous) {
             Log.i(TAG, "模糊同分歧义，忽略: [$text] 冲突词=${outcome.tiedWords}")
             DiagnosticsHelper.log("模糊同分歧义已忽略: $text（${outcome.tiedWords.joinToString("/")}）")
@@ -2193,24 +2671,18 @@ class VoiceService : Service() {
                 focusedEditable = CursorReviewPolicy.ENABLED && VoiceControlService.hasFocusedEditableForCursor(),
                 cursorEnabled = CursorReviewPolicy.ENABLED),
             currentAudioDecision?.m6Top,currentAudioDecision?.cursorTop) { action ->
-                dispatchCommand(action,focusedCursorOnly = action in CursorReviewPolicy.ACTIONS)
+                dispatchCommand(action,focusedEditOnly = action in CursorReviewPolicy.ACTIONS)
             } ?: return false
         val note = VoiceControlService.consumeActionNote()
-        val actionName = when (result.action) {
-            "text_cursor_left" -> "光标左移"
-            "text_cursor_right" -> "光标右移"
-            else -> "打开最近任务"
-        }
+        val actionName = FeedbackText.command(result.action)
         currentDecisionLabel = if (result.dispatched) "声音复核救回" else "声音复核未执行"
         currentDecisionDisposition = "M6救回：旧链无候选 → ${result.action}；派发=${result.dispatched}"
         SessionState.lastMatch = note ?: if (result.dispatched)
-            "→ $actionName ✅ 已派发（声音复核）" else "→ ${actionName}未派发（声音复核）"
-        VoiceControlService.updateBar(note ?: if (result.dispatched)
-            "⚡ $actionName（声音复核）" else "⚠️ ${actionName}未派发")
+            "→ $actionName（声音复核后已派发）" else "→ ${actionName}未派发（声音复核）"
+        if (!result.dispatched || note != null) VoiceControlService.warnBar(note ?: "${actionName}未执行")
+        else VoiceControlService.updateBar(actionName)
         DiagnosticsHelper.log("M6救回[$uid]: [$text] ${result.action} dispatched=${result.dispatched}")
         if (result.dispatched) vibrateFeedback()
-        handler.removeCallbacks(barResetRunnable)
-        handler.postDelayed(barResetRunnable, 1500L)
         return true
     }
 
@@ -2244,13 +2716,12 @@ class VoiceService : Service() {
         currentDecisionLabel = if (correction != null) "已纠正" else "未参与"
         currentDecisionDisposition = "编号语义恢复：${restored.textNumber}→$number；" +
             "替换显示编号模糊命中=${restored.replacedShowLabels}；声音改号=${correction != null}；派发=${result.dispatched}"
-        SessionState.lastMatch = if (result.dispatched) "→ 点击编号 $number ✅ 已派发$note"
+        SessionState.lastMatch = if (result.dispatched) "→ 点击编号 $number（已派发）$note"
             else "→ 编号 $number 未派发$note"
-        VoiceControlService.updateBar(if (result.dispatched) "⚡ 点击编号 $number$note" else "⚠️ 编号 $number 未派发$note")
+        if (result.dispatched) VoiceControlService.updateBar("点击 $number")
+        else VoiceControlService.warnBar("编号 $number 未执行")
         DiagnosticsHelper.log("编号语义恢复[$uid]: [$text] ${restored.textNumber}→$number " +
             "replacedShowLabels=${restored.replacedShowLabels} soundCorrection=${correction != null} dispatched=${result.dispatched}")
-        handler.removeCallbacks(barResetRunnable)
-        handler.postDelayed(barResetRunnable, 1500L)
         return true
     }
 
@@ -2270,19 +2741,23 @@ class VoiceService : Service() {
         }
         currentDecisionLabel = if (result.dispatched) "声音复核救回" else "声音复核未执行"
         currentDecisionDisposition = "数字救回：完整旧链静默 → ${result.number}；派发=${result.dispatched}"
-        SessionState.lastMatch = if (result.dispatched) "→ 点击编号 ${result.number} ✅ 已派发（声音复核）"
+        SessionState.lastMatch = if (result.dispatched) "→ 点击编号 ${result.number}（声音复核后已派发）"
             else "→ 编号 ${result.number} 未派发（声音复核）"
-        VoiceControlService.updateBar(if (result.dispatched) "⚡ 点击编号 ${result.number}（声音复核）"
-            else "⚠️ 编号 ${result.number} 未派发")
+        if (result.dispatched) VoiceControlService.updateBar("点击 ${result.number}")
+        else VoiceControlService.warnBar("编号 ${result.number} 未执行")
         DiagnosticsHelper.log("数字救回[$uid]: [$text] target=${result.number} dispatched=${result.dispatched}")
         if (result.dispatched) vibrateFeedback()
-        handler.removeCallbacks(barResetRunnable)
-        handler.postDelayed(barResetRunnable,1500L)
         return true
     }
 
     /** 执行匹配到的命令；含「退出」安全红线。 */
-    private fun dispatchMatched(matched: CommandMatcher.Match) {
+    private fun dispatchMatched(matched: CommandMatcher.Match, fallbackCheck: SpeechReview.FallbackCheck? = null,
+                                focusedEdit: Boolean = false) {
+        if (fallbackCheck != null && fallbackCheck.contradicts(matched, currentMatcher())) {
+            currentSpeechAudit?.rejected("conflicting_fuzzy_action")
+            SessionState.lastMatch = "→ 两次识别结果不一致（未执行）"
+            return
+        }
         currentSpeechAudit?.matched(matched, currentMatcher().isCustomMatch(matched))
         // 2026-09-14 用户日志实锤：闲话「走出」被 pinyin_fuzzy 掰成「退出」→ 会话无辜断开
         // （"用一半自动退出聆听"）。会话终结类命令（退出/锁屏）不接受模糊命中——
@@ -2293,38 +2768,21 @@ class VoiceService : Service() {
             // 2026-09-15 用户日志实锤反面：真「退出」被 ASR 连听成「走出」四次、守卫全拦
             // = 用户被反锁（麦克风占着退不掉，最恶性场景）。升级阶梯：30 秒内近似退出
             // 被拦 3 次判定为真实退出请求、第 3 次放行——闲话不会连说三遍，被困者一定会
-            val now = SystemClock.elapsedRealtime()
-            fuzzyExitRejects.addLast(now)
-            while (fuzzyExitRejects.isNotEmpty() && now - fuzzyExitRejects.first() > 30_000L) {
-                fuzzyExitRejects.removeFirst()
-            }
-            if (matched.action == "exit_session" && fuzzyExitRejects.size >= 3) {
-                // v0.56.29 放行前判别：「删除」(shan chu) 与「退出」(tui chu) 尾音同音，
-                // 连续快速说删除时起音被 VAD 吃掉、只剩"出"串——拼音不含 tui，
-                // 是删除截断而非退出，不放行（真说「退出」走精确匹配红线，永远直通）
-                val strike = SessionState.lastText ?: ""
-                val strikePinyin = pinyinOf(strike)
-                if (!strikePinyin.contains("tui")) {
-                    fuzzyExitRejects.clear()
-                    DiagnosticsHelper.log("阶梯放行否决：[$strike] 拼音无 tui，判定为删除截断")
-                    VoiceControlService.updateBar("🎤 听到的是「删除」的尾音，已忽略（要说退出请说清楚）")
-                    SessionState.lastMatch = "→ 连续近似退出被否决（更像删除的尾音）"
-                    return
-                }
-                fuzzyExitRejects.clear()
+            val attempts = fuzzyExitRejects.record(matched.action, SessionState.lastText, SystemClock.elapsedRealtime())
+            if (attempts == 3) {
                 Log.w(TAG, "FUZZY_GUARD 升级：30 秒内第 3 次近似退出，按真实退出放行")
                 DiagnosticsHelper.log("近似退出连说 3 次，守卫升级放行")
-                VoiceControlService.updateBar("🔓 听到连续三次近似退出，已为您退出")
-                SessionState.lastMatch = "→ 退出（近似说法连说三次） ✅"
+                VoiceControlService.updateBar("已退出")
+                SessionState.lastMatch = "→ 退出（连续三次近似口令）"
                 releaseAndStop("近似退出第 3 次（守卫升级）")
                 return
             }
             Log.i(TAG, "FUZZY_GUARD 拒绝模糊命中危险命令：[${SessionState.lastText}] -> ${matched.matchedWord}")
             currentSpeechAudit?.rejected("dangerous_fuzzy_match")
             DiagnosticsHelper.log("模糊命中危险命令已忽略：${SessionState.lastText} ≈ ${matched.matchedWord}")
-            if (fuzzyExitRejects.size == 2) {
+            if (attempts == 2) {
                 // 第二次给出明确指引：被识别困住的用户需要知道出口
-                VoiceControlService.updateBar("想退出请说「退出」，或把刚才的说法连说三遍")
+                VoiceControlService.updateBar("请说「退出」")
             }
             return
         }
@@ -2332,10 +2790,28 @@ class VoiceService : Service() {
             releaseAndStop("识别到「退出」")
             return
         }
+        if (matched.method == "pinyin_fuzzy" && currentMatcher().lacksVolumeEvidence(SessionState.lastText, matched)) {
+            currentSpeechAudit?.rejected("uncertain_volume")
+            return
+        }
+        if (currentMatcher().unsafeEditGuess(SessionState.lastText, matched)) {
+            currentSpeechAudit?.rejected("uncertain_edit")
+            val hint = if (matched.action == "text_clear") "未能确认清空口令" else "未能确认编辑口令"
+            SessionState.lastMatch = "→ $hint"
+            VoiceControlService.updateBar(hint)
+            return
+        }
+        // 轻声回放发现「我不想锁屏」会被当作「锁屏」。保留紧急退出、整句口令和自定义绑定。
+        if (!dictationMode && !captureArmed && !longPressMode &&
+            currentMatcher().negatesAction(SessionState.lastText, matched)) {
+            currentSpeechAudit?.rejected("negated_command")
+            SessionState.lastMatch = "→ 口令含否定词或开头不明确（未执行）"
+            return
+        }
         // 「长按/按住」（无参数）→ 进入长按待命模式（两步式，提升「动词+数字」识别率）
         if (matched.action == "long_press") {
             enterLongPressMode()
-            SessionState.lastMatch = "→ 长按模式（说数字或「中间」）"
+            SessionState.lastMatch = "→ 长按模式"
             return
         }
         // 数字绑定动作（v0.50.0）：执行路径与原生「点击编号 N / 点击第 N 格」完全一致，
@@ -2348,8 +2824,8 @@ class VoiceService : Service() {
                 noteUserActionDispatched()
                 lastAction = LastAction.TapLabel(n)
             }
-            VoiceControlService.updateBar(if (ok) "⚡ 点击编号 $n" else "🎤 识别：${SessionState.lastText}")
-            SessionState.lastMatch = if (ok) "→ 点击编号 $n ✅ 已执行" else "→ 点击编号 $n"
+            if (ok) VoiceControlService.updateBar("点击 $n")
+            SessionState.lastMatch = FeedbackText.outcome("点击编号 $n", ok)
             if (ok) vibrateFeedback()
             return
         }
@@ -2357,7 +2833,7 @@ class VoiceService : Service() {
             val n = matched.action.removePrefix("grid_tap_").toIntOrNull() ?: return
             // 网格没显示时不能点：currentTapPoint 无网格会兜底屏幕中心（原生路径有 gridShowing 前置，此处对齐）
             if (!VoiceControlService.isGridShowing()) {
-                VoiceControlService.updateBar("⚠️ 网格未显示，说「显示网格」")
+                VoiceControlService.warnBar("请先显示网格")
                 SessionState.lastMatch = "→ 点击第 $n 格（网格未显示）"
                 return
             }
@@ -2368,8 +2844,8 @@ class VoiceService : Service() {
                     lastAction = LastAction.TapPoint(p.first, p.second)
                 }
             }
-            VoiceControlService.updateBar(if (ok) "⚡ 点击第 $n 格" else "🎤 识别：${SessionState.lastText}")
-            SessionState.lastMatch = if (ok) "→ 点击第 $n 格 ✅" else "→ 点击第 $n 格"
+            if (ok) VoiceControlService.updateBar("点击 $n")
+            SessionState.lastMatch = FeedbackText.outcome("点击第 $n 格", ok)
             if (ok) vibrateFeedback()
             return
         }
@@ -2389,23 +2865,22 @@ class VoiceService : Service() {
             }
             val note = VoiceControlService.consumeActionNote()
             val resultText = AudioDecisionRouting.volumeResultText(dispatch, note)
-            VoiceControlService.updateBar(AudioDecisionRouting.volumeBarText(dispatch, note))
+            val bar = AudioDecisionRouting.volumeBarText(dispatch, note)
+            if (dispatch.dispatched && note.isNullOrBlank()) VoiceControlService.updateBar(bar)
+            else VoiceControlService.warnBar(bar)
             SessionState.lastMatch = resultText
             if (dispatch.dispatched) vibrateFeedback()
             return
         }
         // 音量/摇移命令：执行器可能带回附加提示（如「已达安全上限」「桌面不支持摇移」），
         // 优先展示提示，不被通用文案顶掉
+        val actionName = FeedbackText.command(matched.action)
         if (matched.action in NOTE_ACTIONS) {
-            val ok = dispatchCommand(matched.action)
+            val ok = dispatchCommand(matched.action, focusedEditOnly = focusedEdit)
             val note = VoiceControlService.consumeActionNote()
-            if (ok) {
-                VoiceControlService.updateBar(note ?: "⚡ 执行：${matched.matchedWord}")
-                SessionState.lastMatch = note ?: "→ ${matched.matchedWord} ✅ 已执行"
-            } else {
-                VoiceControlService.updateBar(note ?: "🎤 识别：${SessionState.lastText}")
-                SessionState.lastMatch = note ?: "→ ${matched.matchedWord}"
-            }
+            if (note != null) VoiceControlService.warnBar(note)
+            else if (ok) VoiceControlService.updateBar(actionName)
+            SessionState.lastMatch = note ?: FeedbackText.outcome(actionName, ok)
             return
         }
         // 标准导航的否定/问句守卫放在统一派发口，严格与模糊入口均不能绕过。
@@ -2419,15 +2894,13 @@ class VoiceService : Service() {
             val reason = navigationOutcome.rejection.description
             currentSpeechAudit?.rejected("navigation_${navigationOutcome.rejection.name.lowercase(java.util.Locale.US)}")
             DiagnosticsHelper.log("导航意图保护：[${currentNumberRequest?.uid.orEmpty()}] [${SessionState.lastText}] -> ${matched.action}，$reason")
-            VoiceControlService.updateBar("🎤 $reason，未执行导航")
+            VoiceControlService.updateBar(reason)
             SessionState.lastMatch = "→ 未执行导航（$reason）"
-            handler.removeCallbacks(barResetRunnable)
-            handler.postDelayed(barResetRunnable, 1500L)
             return
         }
         val ok = navigationOutcome.dispatched
-        VoiceControlService.updateBar(if (ok) "⚡ 执行：${matched.matchedWord}" else "🎤 识别：${SessionState.lastText}")
-        SessionState.lastMatch = if (ok) "→ ${matched.matchedWord} ✅ 已执行" else "→ ${matched.matchedWord}"
+        if (ok) VoiceControlService.updateBar(actionName)
+        SessionState.lastMatch = FeedbackText.outcome(actionName, ok)
         if (ok) vibrateFeedback()
     }
 
@@ -2459,16 +2932,16 @@ class VoiceService : Service() {
             // 2026-09-30 边界修复：「重复0次」当场拒绝——0 次若启动任务会立即耗尽 remaining
             // 且无任何结果事件，记录永久停在「已开始」
             times <= 0 -> {
-                VoiceControlService.updateBar("⚠️ 重复次数需至少 1 次")
+                VoiceControlService.warnBar("重复次数不能少于 1 次")
                 SessionState.lastMatch = CommandRouting.RepeatOutcomeText.rejectedZero()
             }
             times > MAX_REPEAT -> {
-                VoiceControlService.updateBar("⚠️ 重复最多 $MAX_REPEAT 次")
+                VoiceControlService.warnBar("最多可重复 $MAX_REPEAT 次")
                 SessionState.lastMatch = "→ 重复次数超过上限（最多 $MAX_REPEAT 次）"
             }
             lastAction == null -> {
-                VoiceControlService.updateBar("🎤 还没有可重复的动作")
-                SessionState.lastMatch = "→ 还没有可重复的动作"
+                VoiceControlService.updateBar(FeedbackText.NO_REPEAT)
+                SessionState.lastMatch = "→ ${FeedbackText.NO_REPEAT}"
             }
             repeatTask != null -> {
                 // 一次只保留一个重复任务；新请求替换尚未执行的次数，不叠加、不并行。
@@ -2481,14 +2954,14 @@ class VoiceService : Service() {
                     old.cancel(CommandRouting.RepeatTask.CancelReason.REPLACED_BY_REPEAT)
                 }
                 repeatLastAction(times, utteranceId)
-                VoiceControlService.updateBar("🔁 已替换剩余重复次数：$times 次")
-                SessionState.lastMatch = "→ 新请求替换上一轮未执行部分，重复 $times 次"
+                VoiceControlService.updateBar("已改为重复 $times 次")
+                SessionState.lastMatch = "→ 重复 $times 次（已替换上次请求）"
             }
             else -> {
                 repeatLastAction(times, utteranceId)
-                VoiceControlService.updateBar("⚡ 重复 $times 次")
+                VoiceControlService.updateBar("重复 $times 次")
                 // 2026-09-29 执行反馈分层：回放是异步链，派发瞬间没有「已全部执行」的证据——
-                // 不冒充 ✅；完成时按 uid 写回「已全部派发」（2026-09-30 口径），失败写回「已停止」
+                // 不提前报告成功；完成时按 uid 写回「已全部派发」（2026-09-30 口径），失败写回「已停止」
                 SessionState.lastMatch = CommandRouting.RepeatOutcomeText.started(times)
             }
         }
@@ -2504,6 +2977,7 @@ class VoiceService : Service() {
      *  不自动补点/重试。「退出」仍立即结束（releaseAndStop 记「会话结束」）；新重复请求
      *  替换旧请求走 REPLACED_BY_REPEAT 口径。 */
     private fun noteUserActionDispatched() {
+        recentMotion = null
         val task = repeatTask ?: return
         repeatRunnable?.let(handler::removeCallbacks)
         repeatTask = null
@@ -2511,17 +2985,37 @@ class VoiceService : Service() {
         task.cancel(CommandRouting.RepeatTask.CancelReason.NEW_COMMAND)
     }
 
-    /** 串行回放上一次动作 times 次（每次间隔，避免手势冲突；绕过熔断/冷却因为是明确指令）。
+    /** 串行回放上一次动作 times 次。滑块和音量逐次核对限速，其他动作沿用原间隔。
      *  状态机=CommandRouting.RepeatTask（迟到横条抑制/计数/文案/终态在生产与测试同一实现）；
      *  间隔按动作类型取安全串行值（长按 750ms，2026-09-30 冲突修复）。 */
     private fun repeatLastAction(times: Int, utteranceId: String) {
         val la = lastAction ?: return
+        val volume = (la as? LastAction.Command)?.action?.takeIf { it == "volume_up" || it == "volume_down" }
         val host = object : CommandRouting.RepeatTask.Host {
+            private var adjustmentFailure: String? = null
             override fun dispatchRepeatAction(): Boolean = when (la) {
+                is LastAction.Slider -> {
+                    val snapshot = la.replay.current(VoiceControlService.numberReviewSnapshot(),
+                        VoiceControlService.motionPage())
+                    val result = if (snapshot == null || VoiceControlService.isGridShowing())
+                        SliderControl.Result.CHANGED else sendAdjustment(la.replay.plan, snapshot)
+                    if (!result.sent) adjustmentFailure = result.feedback(la.replay.plan.increase)
+                    result.sent
+                }
                 is LastAction.MoveCursor -> VoiceControlService.moveEditableCursor(la.characters)
                     .also { VoiceControlService.consumeActionNote() }
-                is LastAction.Command -> if (la.focusedCursorOnly)
-                    VoiceControlService.executeRecoveredCursor(la.action) else VoiceControlService.execute(la.action)
+                is LastAction.Command -> when {
+                    la.focusedEditOnly -> VoiceControlService.executeFocusedEdit(la.action)
+                    volume == null -> VoiceControlService.execute(la.action)
+                    !allowCircuitAction(la.action) -> false
+                    else -> {
+                        lastExecTime[la.action] = SystemClock.elapsedRealtime()
+                        val sent = VoiceControlService.execute(la.action)
+                        // 音量到底或达到保护线时执行器仍会弹出面板，不能把它算成又调了一格。
+                        adjustmentFailure = VoiceControlService.consumeActionNote()
+                        sent && adjustmentFailure == null
+                    }
+                }
                 is LastAction.TapLabel -> VoiceControlService.tapLabel(la.number)
                 is LastAction.TapPoint -> {
                     Log.i(TAG, "重复：原坐标再点 (${la.x.toInt()},${la.y.toInt()})")
@@ -2531,9 +3025,11 @@ class VoiceService : Service() {
                     Log.i(TAG, "重复：原坐标再长按 (${la.x.toInt()},${la.y.toInt()})")
                     VoiceControlService.longPressAtPoint(la.x, la.y)
                 }
+            }.also { ok ->
+                if (ok && la is LastAction.Command) rememberMotion(la.action) else recentMotion = null
             }
             override fun recordOutcome(uid: String, text: String) { UsageLog.updateOutcome(uid, text) }
-            override fun showBar(text: String) { VoiceControlService.updateBar(text) }
+            override fun showBar(text: String) { VoiceControlService.warnBar(adjustmentFailure ?: text) }
             override fun currentUtteranceSeq(): Int = utteranceSeq
             override fun sessionActive(): Boolean = recording
         }
@@ -2545,6 +3041,15 @@ class VoiceService : Service() {
         val runnable = object : Runnable {
             override fun run() {
                 if (repeatTask !== task) return   // 已被新命令/新重复/会话结束取消：迟到回调拒绝执行
+                if ((la is LastAction.Slider || volume != null) && recording) {
+                    // 默认重复间隔 620 ms 短于调节冷却 800 ms。只在派发前等待，不重试已发的操作。
+                    val next = if (volume == null) nextSliderAt else (lastExecTime[volume] ?: 0L) + COOLDOWN_MS
+                    val delay = SliderControl.repeatDelay(SystemClock.elapsedRealtime(), next, shortcutDelay())
+                    if (delay > 0L) {
+                        handler.postDelayed(this, delay)
+                        return
+                    }
+                }
                 val again = task.step()
                 if (!again) {
                     // 2026-09-30 收尾漏洞①：任务终结（完成/失败/会话中止）→ 清除句柄。
@@ -2575,8 +3080,8 @@ class VoiceService : Service() {
         if (shortcuts.playing) {
             shortcuts.stop()
             if (text == "停止快捷操作") {
-                VoiceControlService.updateBar("快捷操作已停止")
-                SessionState.lastMatch = "快捷操作已停止"
+                VoiceControlService.updateBar("快捷操作停止")
+                SessionState.lastMatch = "快捷操作停止"
                 return true
             }
         }
@@ -2616,18 +3121,126 @@ class VoiceService : Service() {
         if (execHistory.size < CIRCUIT_MAX_EXEC) return true
         currentSpeechAudit?.dispatched(SpeechAudit.Route(action), false, "circuit_breaker")
         DiagnosticsHelper.log("熔断触发：${CIRCUIT_WINDOW_MS / 1000}s 内 ${execHistory.size} 次")
-        releaseAndStop("连续误触发，熔断保护")
+        releaseAndStop("连续操作触发保护")
         return false
     }
 
+    private var nextSliderAt = 0L
+    private fun sendAdjustment(plan: CommandRouting.Decision.AdjustSlider, snap: NumberReviewContext.Snapshot?) =
+        VoiceControlService.adjustSlider(plan, snap) { volume ->
+            val action = if (!volume) SpeechAudit.Route.from(plan).key() else if (plan.increase) "volume_up" else "volume_down"
+            val now = SystemClock.elapsedRealtime()
+            if (now - (lastExecTime[action] ?: 0L) < COOLDOWN_MS || !allowCircuitAction(action)) false
+            else {
+                lastExecTime[action] = now
+                nextSliderAt = now + COOLDOWN_MS
+                true
+            }
+        }
+
+    /** 2026-12-21：滑块也支持明确的「重复」，只记录实际派发成功的那一根。 */
+    private fun adjustSlider(plan: CommandRouting.Decision.AdjustSlider): Boolean {
+        val route = SpeechAudit.Route.from(plan)
+        val request = currentNumberRequest
+        val snap = if (request == null) VoiceControlService.numberReviewSnapshot() else request.snapshot
+        val page = VoiceControlService.motionPage()
+        val result = sendAdjustment(plan, snap)
+        if (!recording) return false
+        currentSpeechAudit?.dispatched(route, result.sent, if (result.sent) null else result.name.lowercase())
+        noteUserActionDispatched()
+        lastAction = if (result.sent) SliderControl.Replay.remember(plan, snap, page)?.let { LastAction.Slider(it) }
+            else null
+        if (result.sent) {
+            vibrateFeedback()
+        }
+        val message = if (result.sent) "${plan.number} 号滑块${if (plan.increase) "调高" else "调低"}一格"
+            else result.feedback(plan.increase)
+        if (result.sent) VoiceControlService.updateBar(if (plan.increase) "增加 ${plan.number}" else "降低 ${plan.number}")
+        else VoiceControlService.warnBar(message)
+        SessionState.lastMatch = "→ $message"
+        return result.sent
+    }
+
+    private fun armDictation(): Boolean {
+        keyboardTarget = null
+        if (!VoiceControlService.hasVisibleEditable()) {
+            keyboardTarget = VoiceControlService.currentKeyboardEditor() ?: return false
+        }
+        dictationMode = true
+        handler.removeCallbacks(dictationTimeoutRunnable)
+        handler.postDelayed(dictationTimeoutRunnable, 12_000L)
+        VoiceControlService.setBarStatus("听写中")
+        SessionState.lastMatch = "→ 听写中"
+        return true
+    }
+
+    /** 助手不能注入假语音。基础动作共用原派发器、限速和重复记录，动态目标由 LabRuntime 核对。 */
+    private fun performAssistantAction(call: LabTools.Call): Boolean {
+        if (lab?.entered != true || !ordinaryMicrophone() || stopExpiredSession() || !LabTools.valid(call)) return false
+        val (id,arg) = call
+        when (id) {
+            "exit_session" -> { releaseAndStop("小助手结束聆听"); return true }
+            "dictate" -> {
+                if (!armDictation()) {
+                    VoiceControlService.assistantMessage(FeedbackText.SELECT_EDITOR)
+                    return false
+                }
+                return true
+            }
+            "repeat" -> { handleRepeat(arg.toInt()); return lastAction != null }
+            "shortcut" -> {
+                val ok = handleShortcut("执行"+arg,true)
+                if (!ok) VoiceControlService.assistantMessage("未找到快捷操作")
+                return ok
+            }
+            in LabTools.commands -> {
+                // 这次操作命中保护上限时，也保留具体提示，避免被助手的通用回复覆盖。
+                VoiceControlService.consumeActionNote()
+                val sent = dispatchCommand(id)
+                VoiceControlService.consumeActionNote()?.let { VoiceControlService.warnBar(it) }
+                return sent
+            }
+            "slider_up","slider_down" ->
+                return adjustSlider(CommandRouting.Decision.AdjustSlider(arg.toInt(),id == "slider_up"))
+        }
+        if (!allowCircuitAction("lab_"+id)) return false
+        val controller = VoiceControlService.labService() ?: return false
+        val sent = when (id) {
+            "tap_text" -> VoiceControlService.tapText(arg)
+            "hold_text" -> VoiceControlService.longPressText(arg)
+            "tap_number" -> VoiceControlService.tapLabel(arg.toInt())
+            "hold_number" -> VoiceControlService.longPressLabel(arg.toInt())
+            "grid_zoom" -> VoiceControlService.zoomGrid(arg.toInt())
+            "grid_tap" -> VoiceControlService.tapGridCell(arg.toInt())
+            "grid_hold" -> VoiceControlService.longPressGridCell(arg.toInt())
+            "grid_layout" -> LabTools.gridLayout(arg)?.let { VoiceControlService.layoutGrid(it) } != null
+            "insert" -> controller.labEditor()?.let { controller.labInsert(it,arg) } == true
+            "replace" -> VoiceControlService.replaceEditableText(arg.substringBefore('|'),arg.substringAfter('|')) != null
+            "cursor" -> VoiceControlService.moveEditableCursor(arg.toInt())
+            else -> false
+        }
+        VoiceControlService.consumeActionNote()
+        if (sent) {
+            noteUserActionDispatched()
+            lastAction = when (id) {
+                "tap_number" -> LastAction.TapLabel(arg.toInt())
+                "cursor" -> LastAction.MoveCursor(arg.toInt())
+                "grid_tap" -> VoiceControlService.lastGridTapPoint?.let { LastAction.TapPoint(it.first,it.second) }
+                "grid_hold" -> VoiceControlService.lastGridTapPoint?.let { LastAction.LongPressPoint(it.first,it.second) }
+                else -> null
+            }
+        }
+        return sent
+    }
+
     /** 把动作派发到无障碍服务执行，带冷却与熔断保护。 */
-    private fun dispatchCommand(action: String, focusedCursorOnly: Boolean = false): Boolean {
+    private fun dispatchCommand(action: String, focusedEditOnly: Boolean = false): Boolean {
         // 无障碍服务未开启 → 无法执行；横条同步告知原因（商用级：失效必须可感知，不能静默）
         if (!VoiceControlService.isReady()) {
             currentSpeechAudit?.dispatched(SpeechAudit.Route(action), false, "accessibility_unavailable")
             Log.w(TAG, "无障碍服务未开启，无法执行：$action")
-            SessionState.status = "无障碍服务被关闭，请回到应用重新开启"
-            VoiceControlService.updateBar("⚠️ 无障碍已关闭，动作无法执行")
+            SessionState.status = "无障碍服务已关闭\n请在应用中重新开启"
+            VoiceControlService.warnBar("无障碍已关闭", persistent = true, critical = true)
             return false
         }
 
@@ -2645,7 +3258,7 @@ class VoiceService : Service() {
         if (!allowCircuitAction(action)) return false
         lastExecTime[action] = now
 
-        val ok = if (focusedCursorOnly) VoiceControlService.executeRecoveredCursor(action)
+        val ok = if (focusedEditOnly) VoiceControlService.executeFocusedEdit(action)
             else VoiceControlService.execute(action)
         currentSpeechAudit?.dispatched(SpeechAudit.Route(action), ok, if (ok) null else "executor_rejected")
         Log.i(TAG, "执行动作：$action -> $ok")
@@ -2660,12 +3273,14 @@ class VoiceService : Service() {
                     Log.i(TAG, "轻点命中网格格心，可重复动作记为点位 (${p.first.toInt()},${p.second.toInt()})")
                 } ?: run { lastAction = LastAction.Command(action) }
             } else {
-                lastAction = LastAction.Command(action,focusedCursorOnly)
+                lastAction = LastAction.Command(action,focusedEditOnly)
                 Log.i(TAG, "可重复动作已记录：$action")
             }
             // 2026-09-30 收尾轮用户拍板：用户派发了新的可执行命令 → 取消旧重复任务剩余次数
             //（防旧点击在新页面继续执行；重复回放不经 dispatchCommand，不会自杀）
             noteUserActionDispatched()
+            rememberMotion(action)
+            lab?.observed(action)
         }
         return ok
     }
@@ -2705,6 +3320,10 @@ class VoiceService : Service() {
     }
 
     private fun releaseAndStop(reason: String) {
+        LabAssistantSession.clearRequest()
+        stopLab()
+        fuzzyExitRejects.clear()
+        recentMotion = null
         val timing = sessionTiming
         sessionTiming = null
         // 到点先归还麦克风和亮屏锁，使用记录的写入随后进行。
@@ -2717,7 +3336,6 @@ class VoiceService : Service() {
         handler.removeCallbacks(hardStopRunnable)
         handler.removeCallbacks(watchdogRunnable)
         handler.removeCallbacks(warnRunnable)
-        handler.removeCallbacks(barResetRunnable)
         DiagnosticsHelper.log("会话结束: $reason")
         // 飞行记录仪（v0.51.0）：每次退出严格留痕。底层日志永远记；
         // 使用记录（用户可见+随导出走）只记真实会话——带时长与延期数，「时间没到就断」一眼可辨
@@ -2727,7 +3345,8 @@ class VoiceService : Service() {
             val confirmationText = if (timing.totalConfirmations > 0)
                 " · 确认 ${timing.confirmedCount}/${timing.totalConfirmations} 次" else ""
             Log.i(TAG, "SESSION_END reason=$reason dur=${durSec}s ext=${timing.confirmedCount}/${timing.totalConfirmations}")
-            SessionState.lastMatch = "→ 会话结束：$reason（本次 $durText$confirmationText）"
+            val summary = "→ 会话结束：$reason（本次 $durText$confirmationText）"
+            if (currentSpeechAudit != null) SessionState.lastMatch = summary else UsageLog.appendEvent(summary)
             UsageLog.flushPending() // 先保存结束原因，再清会话标记；退出不依赖后台写入。
             getSharedPreferences("app", MODE_PRIVATE).edit().remove(KEY_SESSION_ACTIVE_SINCE).apply()
         } else {
@@ -2924,8 +3543,8 @@ class VoiceService : Service() {
                 if (gain != 1f) {
                     for (i in samples.indices) samples[i] = (samples[i] * gain).coerceIn(-1f, 1f)
                 }
-                // 模拟真实链路：按 100ms 帧喂给 VAD，VAD 切句后整句识别
-                val frameSize = SAMPLE_RATE / 10
+                // 模拟普通口令主路的分帧，VAD 切句后整句识别。
+                val frameSize = SoftSpeech.readSize(ordinary = true, grid = false)
                 var idx = 0
                 while (idx < samples.size) {
                     val end = minOf(idx + frameSize, samples.size)
@@ -3019,7 +3638,7 @@ class VoiceService : Service() {
         }
         return builder
             .setContentTitle("言出法随 · 会话")
-            .setContentText(text)
+            .setContentText(TestAudio.notification(this, text))
             .setSmallIcon(R.drawable.ic_notification)
             .setContentIntent(tapIntent)
             .setOngoing(true)
@@ -3027,7 +3646,18 @@ class VoiceService : Service() {
     }
 
     private fun updateNotification(text: String) {
-        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-            .notify(NOTIFICATION_ID, buildNotification(text))
+        // 只控制会话中的文字更新。启动服务时的前台通知仍由 startForeground 直接提交。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+        try {
+            val manager = getSystemService(NotificationManager::class.java) ?: return
+            if (manager.areNotificationsEnabled()) {
+                manager.notify(NOTIFICATION_ID, buildNotification(text))
+            }
+        } catch (e: SecurityException) {
+            // 检查后仍可能被撤销权限，不能打断口令执行或会话退出。
+            Log.w(TAG, "系统拒绝更新会话通知", e)
+        }
     }
 }

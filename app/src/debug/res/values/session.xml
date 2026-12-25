@@ -1,0 +1,4 @@
+<resources>
+    <string name="session_time_notice">聆听时会持续使用麦克风。最后 20 秒说「重置」可再听一轮。说「退出」或锁屏可随时结束。</string>
+    <string name="about_timing_detail">每轮最多 25 分钟。中途提醒说「继续」，最后 20 秒说「重置」可开始新一轮。</string>
+</resources>

@@ -20,12 +20,7 @@ internal class FeedbackReportBuilder(context: Context) {
         val df = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
         sb.appendLine("===== 言出法随 · 问题反馈 =====")
         sb.appendLine("导出时间：${df.format(Date())}")
-        runCatching {
-            val info = context.packageManager.getPackageInfo(context.packageName, 0)
-            @Suppress("DEPRECATION")
-            val versionCode = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
-            sb.appendLine("版本：v${info.versionName} ($versionCode)")
-        }
+        runCatching { sb.appendLine(CrashCatcher.versionLine(context)) }
         sb.appendLine("设备：${Build.MANUFACTURER} ${Build.MODEL}")
         sb.appendLine("系统：Android ${Build.VERSION.RELEASE} (${Build.VERSION.INCREMENTAL})")
         runCatching { sb.appendLine("内存：${CrashCatcher.memoryLine(context)}") }
@@ -41,7 +36,7 @@ internal class FeedbackReportBuilder(context: Context) {
         } else {
             val f = SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA)
             all.asReversed().forEach { e ->
-                sb.appendLine("${f.format(Date(e.time))}  ${e.text.ifBlank { "（未触发操作）" }}${if (e.heard.isNotBlank()) "  ｜原文：${e.heard}" else ""}${if (e.decisionLabel.isNotBlank()) "  ｜复核：${e.decisionLabel}" else ""}${if (e.audioDecision.isNotBlank()) "  ｜二审详情：${e.audioDecision}" else ""}")
+                sb.appendLine("${f.format(Date(e.time))}  ${FeedbackText.result(e.text)}${if (e.heard.isNotBlank()) "  ｜原文：${e.heard}" else ""}${if (e.decisionLabel.isNotBlank()) "  ｜复核：${e.decisionLabel}" else ""}${if (e.audioDecision.isNotBlank()) "  ｜二审详情：${e.audioDecision}" else ""}")
             }
         }
         sb.appendLine()

@@ -1,7 +1,29 @@
 package com.voicecontrol.app
 
+import java.text.BreakIterator
+
 /** 声音救回不主动找输入框或获取焦点，只使用当前可见、已聚焦且光标位置明确的编辑节点。 */
 internal object CursorExecutionGuard {
+    /** 先确定完整范围，再一次写回。字数不足、光标在组合字符中间时不动原文。 */
+    fun deletionStart(text: String, cursor: Int, count: Int): Int? {
+        if (count !in 1..CommandRouting.MAX_DELETE_COUNT || cursor !in 1..text.length) return null
+        val boundaries = BreakIterator.getCharacterInstance().apply { setText(text) }
+        if (!boundaries.isBoundary(cursor)) return null
+        var position = cursor
+        repeat(count) {
+            position = boundaries.preceding(position)
+            if (position == BreakIterator.DONE) return null
+        }
+        return position
+    }
+
+    // 光标在最前面时没有前一个字，也不能只删掉一个代理项。
+    fun previousCharacter(text: String, cursor: Int): Int? {
+        if (cursor !in 1..text.length || cursor < text.length &&
+            Character.isSurrogatePair(text[cursor - 1], text[cursor])) return null
+        return text.offsetByCodePoints(cursor, -1)
+    }
+
     data class Facts(val editable: Boolean, val visible: Boolean, val focused: Boolean,
                      val enabled: Boolean, val length: Int, val start: Int, val end: Int)
 

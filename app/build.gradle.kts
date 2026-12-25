@@ -37,18 +37,41 @@ val decisionAssetNames = listOf(
     "nn_number_pair4_10.onnx", "nn_number_pair4_10_meta.json",
     "libonnxruntime_120_arm32.so", "libonnxruntime_120_arm64.so",
 )
-val speechAssetNames = listOf("sensevoice.int8.onnx", "silero_vad.onnx", "tokens.txt", "commands.json", "dictation_terms.tsv")
+val originalAssets = file("src/main/assets")
+val cueAssets = layout.buildDirectory.dir("generated/commandCues")
+val generatedNames = listOf("commands.onnx")
+val originalNames = listOf("tokens.txt", "silero_vad.onnx", "commands.json", "dictation_terms.tsv")
+val speechAssetNames = generatedNames + originalNames
+fun speechSource(name: String) = if (name in generatedNames) cueAssets.get().file(name).asFile else originalAssets.resolve(name)
+
+// 只打入一套模型。构建时验证原始导出的字节，推理时正文和口令证据来自同一次调用。
+val generateCommandCues = tasks.register<Exec>("generateCommandCues") {
+    val script = rootProject.file("scripts/build_command_cues.py")
+    inputs.files(script, originalAssets.resolve("sensevoice.int8.onnx"), originalAssets.resolve("tokens.txt"))
+    outputs.files(generatedNames.map(::speechSource))
+    outputs.file(cueAssets.map { it.file("kotlin/CommandCue.kt") })
+    commandLine("python", "-B", script, "--out", cueAssets.get().asFile)
+}
+val prepareSpeechAssets = tasks.register<Sync>("prepareSpeechAssets") {
+    dependsOn(generateCommandCues)
+    from(originalAssets) { include(originalNames) }
+    from(cueAssets) { include(generatedNames) }
+    into(layout.buildDirectory.dir("generated/productionSpeechAssets"))
+}
 
 android {
     namespace = "com.voicecontrol.app"
     compileSdk = 34
+    buildFeatures { buildConfig = true }
+    sourceSets.getByName("main").assets.setSrcDirs(listOf(prepareSpeechAssets))
+    sourceSets.getByName("main").java.srcDir(cueAssets.map { it.dir("kotlin") })
 
     defaultConfig {
         applicationId = "com.voicecontrol.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 178
-        versionName = "0.59.20"
+        versionCode = 187
+        versionName = "0.59.21"
 
         // 只打包真机需要的两种 ARM 架构，减小 APK 体积
         // （arm64-v8a = 现代手机；armeabi-v7a = 老旧 32 位手机）
@@ -213,8 +236,15 @@ val generateDecisionAssetManifest = tasks.register("generateAudioDecisionAssetMa
 }
 
 val verifySpeechAssets = tasks.register("verifySpeechAssets") {
+    dependsOn(prepareSpeechAssets)
+    inputs.files(speechAssetNames.map(::speechSource))
+    val privateReferences = fileTree("src") {
+        include("**/assets/**/command-acoustics.v1", "**/res/raw*/command-acoustics*")
+    }
+    inputs.files(privateReferences)
     doLast {
-        check(speechAssetNames.all { decisionAssetSource.resolve(it).isFile && decisionAssetSource.resolve(it).length() > 0L }) {
+        check(privateReferences.isEmpty) { "个人发音参考只能保存在设备私有目录，不能加入安装包。" }
+        check(speechAssetNames.all { speechSource(it).isFile && speechSource(it).length() > 0L }) {
             "普通语音模型、VAD 或词表缺失，拒绝打包。"
         }
     }
@@ -222,7 +252,16 @@ val verifySpeechAssets = tasks.register("verifySpeechAssets") {
 tasks.named("preBuild").configure { dependsOn(verifySpeechAssets) }
 // 回放JSON不是源码；显式输入防止换了新声音仍复用旧测试结果。
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
-    inputs.file(decisionAssetSource.resolve("dictation_terms.tsv"))
+    // UiResourcesTest 直接读取布局、配色及提示文字，单独改动也要重新验收。
+    inputs.files(fileTree("src") {
+        include("main/**/*.xml", "debug/**/*.xml", "release/**/*.xml",
+            "main/**/*.kt", "debug/**/*.kt", "release/**/*.kt")
+    })
+    // 单测从磁盘直接读取口令表和听写词库。只改词表也要重新验证。
+    inputs.files(decisionAssetSource.resolve("commands.json"), decisionAssetSource.resolve("dictation_terms.tsv"))
+    if (name == "testDebugUnitTest") {
+        inputs.file(file("src/debug/res/layout/test_audio_card.xml"))
+    }
     inputs.files(decisionAssetSource.resolve("nn_number_pair4_10.onnx"),
         decisionAssetSource.resolve("nn_number_pair4_10_meta.json"))
     inputs.files(rootProject.fileTree("_test/m6/number_acoustic_v3/out/pair4_10") {
@@ -253,7 +292,7 @@ fun registerSpeechPackageCheck(taskName: String, variant: String) = tasks.regist
             val missing = packaged.filter { zip.getEntry(it) == null }
             check(missing.isEmpty()) { "$variant APK 缺少运行时资源：${missing.joinToString()}" }
         for (name in speechAssetNames) {
-            val expected = decisionAssetSource.resolve(name).inputStream().use(::sha256Hex)
+            val expected = speechSource(name).inputStream().use(::sha256Hex)
             val actual = zip.getInputStream(zip.getEntry("assets/$name")).use(::sha256Hex)
             check(actual == expected) { "$variant APK 中 $name 与已校验源文件不一致。" }
         }
@@ -306,6 +345,9 @@ for (variant in listOf("debug", "release")) {
 tasks.register("verifyAudioDecisionPackage") { dependsOn(verifySpeechPackage) }
 
 dependencies {
+    // 实验室的 WebSocket 与 HTTPS 共用。客户端只在用户明确发起一次请求后建立。
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
     // 2026-09-28：sherpa JNI 要求 VERS_1.27.1，Maven 没有同版 Android Java AAR。
     // 当前先保留 sherpa 自带的 runtime 让主语音链路稳定；二审加载失败会自动关闭开关。
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")

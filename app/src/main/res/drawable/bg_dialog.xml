@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 弹窗背景：24dp 圆角，浅色白 / 深色 card_bg（配合根布局 elevation 出柔和投影） -->
+<!-- 弹窗与设置分组共用表面色，外层遮罩仍由各窗口管理。 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android">
-    <solid android:color="@color/card_bg" />
+    <solid android:color="@color/panel_face" />
     <corners android:radius="24dp" />
 </shape>

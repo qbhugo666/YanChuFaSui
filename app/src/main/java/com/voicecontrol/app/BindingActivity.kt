@@ -1,9 +1,7 @@
 package com.voicecontrol.app
 
-import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
-import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -20,6 +18,7 @@ import android.widget.Toast
  */
 class BindingActivity : ThemedActivity() {
 
+    private lateinit var personalList: PersonalList
     private val handler = Handler(Looper.getMainLooper())
     private var pendingAction: String? = null
 
@@ -41,7 +40,10 @@ class BindingActivity : ThemedActivity() {
 
         findViewById<View>(R.id.btn_back).setOnClickListener { finish() }
         findViewById<View>(R.id.btn_add).setOnClickListener { pickAction() }
-        render()
+        personalList = PersonalList(findViewById(R.id.binding_container), findViewById(R.id.list_empty)) { phrase ->
+            CustomBindings.remove(this, phrase)
+            render()
+        }
     }
 
     override fun onResume() {
@@ -75,11 +77,11 @@ class BindingActivity : ThemedActivity() {
             .show()
     }
 
-    /** 二级入口第一步：选数字类型（编号 1~50 / 网格格子 1~12） */
+    /** 二级入口第一步：选择普通编号或当前网格的格子。 */
     private fun pickNumberType() {
         val types = arrayOf(
             "点击编号 N（屏幕元素编号，1~${CustomBindings.MAX_NUMBER}）",
-            "点击第 N 格（网格，1~${CustomBindings.GRID_CELLS}）",
+            "点击第 N 格（须先显示对应格子）",
         )
         AlertDialog.Builder(this)
             .setTitle("选择数字类型")
@@ -96,9 +98,13 @@ class BindingActivity : ThemedActivity() {
     private fun showNumberGrid(isGrid: Boolean, max: Int) {
         val dp = { v: Int -> (v * resources.displayMetrics.density + 0.5f).toInt() }
         var dlg: AlertDialog? = null
-        val perRow = 5
+        val perRow = ((resources.configuration.screenWidthDp - 56) /
+            (56 * resources.configuration.fontScale.coerceAtLeast(1f))).toInt().coerceIn(2, 5)
         val scroll = ScrollView(this)
-        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
         var num = 1
         while (num <= max) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -109,8 +115,8 @@ class BindingActivity : ThemedActivity() {
                     gravity = android.view.Gravity.CENTER
                     textSize = 15f
                     setTextColor(getColor(R.color.text_primary))
-                    background = getDrawable(R.drawable.bg_card)
-                    layoutParams = LinearLayout.LayoutParams(dp(52), dp(44)).apply {
+                    background = getDrawable(R.drawable.bg_input)
+                    layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
                         setMargins(dp(4), dp(4), dp(4), dp(4))
                     }
                     if (value <= max) setOnClickListener {
@@ -168,63 +174,17 @@ class BindingActivity : ThemedActivity() {
                     Toast.makeText(this, "$err，请重新录入", Toast.LENGTH_LONG).show()
                 }
             }
-            .setNeutralButton("重新录入") { _, _ -> startCapture() }
+            .setNeutralButton("重新录入") { _, _ ->
+                pendingAction = action
+                startCapture()
+            }
             .setNegativeButton("放弃", null)
             .show()
     }
 
     private fun render() {
-        val container = findViewById<LinearLayout>(R.id.binding_container)
-        container.removeAllViews()
-        val dp = { v: Int -> (v * resources.displayMetrics.density + 0.5f).toInt() }
-        val bindings = CustomBindings.all(this)
-
-        if (bindings.isEmpty()) {
-            container.addView(TextView(this).apply {
-                text = "暂无自定义说法\n点击右上角「添加」，按提示完成语音录入"
-                textSize = 14f
-                setTextColor(getColor(R.color.text_secondary))
-                setPadding(dp(4), dp(24), dp(4), 0)
-            })
-            return
-        }
-
-        bindings.forEach { b ->
-            val label = CustomBindings.displayAction(b.action)
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(14), dp(12), dp(14), dp(12))
-                background = getDrawable(R.drawable.bg_card)
-                isClickable = true
-                isFocusable = true
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(10) }
-                setOnClickListener {
-                    AlertDialog.Builder(this@BindingActivity)
-                        .setTitle("删除这条绑定？")
-                        .setMessage("「${b.phrase}」→ $label\n删除后立即失效")
-                        .setPositiveButton("删除") { _, _ ->
-                            CustomBindings.remove(this@BindingActivity, b.phrase)
-                            render()
-                        }
-                        .setNegativeButton("取消", null)
-                        .show()
-                }
-                addView(TextView(this@BindingActivity).apply {
-                    text = b.phrase
-                    textSize = 16f
-                    setTextColor(getColor(R.color.text_primary))
-                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                })
-                addView(TextView(this@BindingActivity).apply {
-                    text = "执行：$label · 点击删除"
-                    textSize = 12f
-                    setTextColor(getColor(R.color.text_secondary))
-                })
-            }
-            container.addView(row)
-        }
+        personalList.submit(CustomBindings.all(this).map {
+            PersonalList.Item(it.phrase, CustomBindings.displayAction(it.action))
+        })
     }
 }

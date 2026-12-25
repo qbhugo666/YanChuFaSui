@@ -3,22 +3,20 @@
      暗底 + 亮灰高光 + 纯黑暗影的双阴影；文字近白保持高对比；品牌蓝与状态色昼夜共用 -->
 <resources>
     <color name="page_bg">#1D2025</color>
-    <color name="card_bg">#23262C</color>
     <color name="hero_bg">#23262C</color>
     <color name="btn_gray">#2A2F37</color>
     <color name="btn_gray_pressed">#363D47</color>
     <color name="btn_gray_text">#E5E7EB</color>
     <color name="text_primary">#F2F4F8</color>
     <color name="text_secondary">#9AA3B0</color>
-    <color name="text_hint">#6B7480</color>
+    <color name="text_hint">#A7B1C0</color>
     <color name="text_body">#C9CDD4</color>
-    <color name="text_footer">#6B7480</color>
-    <color name="text_label">#77808D</color>
-    <color name="divider">#2E333A</color>
+    <color name="text_footer">#A7B1C0</color>
+    <color name="text_label">#A4AFBE</color>
 
     <!-- 新拟物双阴影（深色独立配方）：高光=亮灰、暗影=纯黑 -->
     <color name="neu_bg">#23262C</color>
-    <color name="neu_hi">#2B303A</color>
+    <color name="neu_hi">#30353E</color>
     <color name="neu_lo">#0D0F12</color>
     <color name="neu_groove">#17191E</color>
     <color name="neu_rim">#14171C</color>
@@ -31,4 +29,24 @@
     <color name="session_notice_text">#F2CC9F</color>
     <color name="shortcut_discard_surface">#3D2D32</color>
     <color name="shortcut_discard_text">#F1B7BD</color>
+    <color name="press_wash">#29BCD6FF</color>
+    <color name="navigation_hint">#98A6BA</color>
+    <color name="button_blue">#2C65D5</color>
+    <color name="surface_lit">#303744</color>
+    <color name="panel_face">#25292F</color>
+    <color name="panel_edge">#0CFFFFFF</color>
+    <color name="panel_shadow">#2805080E</color>
+    <color name="panel_line">#22B2BDCE</color>
+    <color name="panel_note">#B7C0CE</color>
+    <color name="usage_missed_surface">#483722</color>
+    <color name="usage_missed_ink">#FFD08B</color>
+    <color name="usage_failed_surface">#492B30</color>
+    <color name="usage_failed_ink">#FFB3B5</color>
+    <color name="home_icon">#CBD2DC</color>
+    <color name="session_top">#282C33</color>
+    <color name="session_bottom">#22252B</color>
+    <color name="end_ink">#EDF0F5</color>
+    <color name="end_top">#343942</color>
+    <color name="end_bottom">#30353E</color>
+    <color name="end_border">#434A55</color>
 </resources>

@@ -70,6 +70,105 @@ class CommandMatcher private constructor(
     /** 自定义绑定可能复用标准命令的id/group，归属必须查实际绑定词集合。 */
     internal fun isCustomMatch(match: Match): Boolean = match.matchedWord in customWords
 
+    // 2026-12-13：识别线程会去掉空格，词表带有「打开 App 切换器」。两端用同一个键。
+    // 词表只在加载时建一次索引。自定义绑定在前，同词竞争的内置动作不按排列顺序猜。
+    private val literalCommands = entries.groupBy { spokenKey(it.word) }.mapNotNull { (key, group) ->
+        val first = group.first()
+        if (first.word !in customWords && group.any { it.action != first.action }) null
+        else key to Match(first.id, first.action, first.group, first.word, "exact")
+    }.toMap()
+
+    private fun spokenKey(text: String) = text.replace(" ", "").lowercase()
+    internal fun literal(text: String): Match? = literalCommands[spokenKey(text)]
+
+    /** 只决定是否值得再听句尾，永远不能凭前半句派发。 */
+    internal fun unfinished(text: String, allowed: Set<String>): Boolean =
+        literalCommands.any { (word, match) ->
+            word.length == text.length + 1 && word.startsWith(text) &&
+                match.action in allowed && !isCustomMatch(match)
+        }
+
+    // 「向右摇椅」先命中短别名「右摇」。补听要核对整句的音与方向，不能只看短别名。
+    internal fun confirmsMotion(text: String, match: Match): Boolean {
+        if (!match.action.startsWith("swipe_") && !match.action.startsWith("nudge_")) return false
+        val heard = pinyinOf(text)
+        return entries.any { entry ->
+            val word = entry.word
+            entry.action == match.action && word !in customWords && word.length == text.length &&
+                word.startsWith(text.take(2)) && entry.pinyin == heard &&
+                word.indices.count { word[it] != text[it] } == 1
+        }
+    }
+
+    /** 否定和丢首字的「要+口令」不执行；「我要返回」「别的页面，请锁屏」和个人绑定不受影响。 */
+    internal fun negatesAction(text: String, match: Match): Boolean {
+        if (match.action == "exit_session" || isCustomMatch(match)) return false
+        if (match.method == "pinyin_fuzzy") {
+            if (!startsWithDenial(text)) return false
+            // 区分多出的否定词和动词首音被替换。「别清楚」去掉“别”仍是清除的
+            // 完整同音，而「别个屏」仅首音与“截个屏”相近，“个屏”本身不是口令。
+            val word = match.matchedWord
+            val sameVerbPosition = text.startsWith('别') && text.length == word.length &&
+                text.length >= 3 && text.drop(1) == word.drop(1) &&
+                syllableCost("bie", pinyinOf(word.take(1))) == .5
+            return !sameVerbPosition || matchStrict(text.drop(1))?.method in setOf("exact", "pinyin_exact")
+        }
+        if (match.method != "contains") return false
+        val word = match.matchedWord
+        val start = text.lastIndexOf(word).let {
+            if (it < 0 && match.action == "hide_grid" && text.endsWith(word.takeLast(3))) text.length - 3 else it
+        }
+        // 轻声的「不要」「别」可能只剩「要」「也」。整句和自定义说法仍优先。
+        if (start == 1 && text[0] in "要也" && text.endsWith(word)) return true
+        if (start <= 0) return false
+        val before = text.substring(0, start).trimEnd()
+        return negativePrefix.containsMatchIn(before.removeSuffix("打开").trimEnd()) ||
+            match.action == "play_media" && before.endsWith("正在")
+    }
+
+    // 听到「别星空」「星空」时，不能只靠宽松近音就把输入框清空。
+    internal fun unsafeEditGuess(text: String, match: Match): Boolean {
+        if (isCustomMatch(match)) return false
+        // 「夜清空」可能是「别清空」漏听了声母。「清空购物车」也不是清空输入框。
+        if (match.action == "text_clear")
+            return match.method != "exact" && !clearRequest.matches(text)
+        if (match.action != "text_delete" || match.method == "exact") return false
+        // 包含「删除」可能是在说文件、消息或全部内容。只允许完整的退格口令
+        // 加上礼貌用语，数量沿用整句编辑规则，不能退化成删一个字。
+        if (match.method == "contains") {
+            val body = backspaceRequest.matchEntire(text.trim())?.groupValues?.get(1) ?: return true
+            if (body == match.matchedWord) return false
+            return (CommandRouting.planTextEdit(body) as? CommandRouting.Decision.DeleteCharacters)?.count != 1
+        }
+        if (CursorExecutionGuard.parameterized(text)) return true
+        return match.method == "pinyin_fuzzy" &&
+            (text.contains("不") || text.contains("别") || text.contains("勿") || text.none { it in match.matchedWord })
+    }
+
+    private val clearRequest = Regex("""(?:请|麻烦)?(?:帮我|给我)?(?:全部|直接)?清空(?:输入框?|文字|内容)?(?:一下|吧)?[。！!]?""")
+    private val backspaceRequest = Regex("""(?:请|麻烦)?(?:帮我|给我)?(?:再|直接)?(.+?)(?:一下)?吧?[。！!.]?""")
+
+    // 必须完整听到调节方向和后两个音节。「饮料」和「音量」只差最后的韵母。
+    // 普通听写不会经过此处。单独的「饮料」或只剩「点的量」不能推测方向。
+    internal fun volumePhrase(text: String): String? {
+        if (text.length != 4) return null
+        val word = text.take(2) + "音量"
+        val match = literal(word) ?: return null
+        if (isCustomMatch(match) || match.action != "volume_up" && match.action != "volume_down") return null
+        val tail = pinyinOf(text.takeLast(2))
+        return match.action.takeIf { tail == "yin liang" || tail == "yin liao" }
+    }
+
+    // 近音兜底不能只靠“一点”就调节音量，例如「网格稀一点」截断后的「和心一点」。
+    internal fun lacksVolumeEvidence(text: String, match: Match): Boolean {
+        if (match.method != "pinyin_fuzzy" || isCustomMatch(match)) return false
+        return when (match.action) {
+            "volume_mute" -> text.startsWith("声音") && text.none { it in "静关" }
+            "volume_up", "volume_down" -> text.none { it in "音声量大小增减" } && volumePhrase(text) != match.action
+            else -> false
+        }
+    }
+
     /** 整词精确命中（v0.57.12）：折叠后与命令词/别名**完全相等**才算（contains/拼音不算）。
      *  用途：在册命令优先级判定——听写触发容错不得劫持正式命令（用户点破「删除被听写抢走太蠢」）。
      *  例：「删除」exact 命中 text_delete → 永远按删除命令走；「输入」不是词表词 → 不拦听写 */
@@ -77,10 +176,7 @@ class CommandMatcher private constructor(
         if (isRetiredTapAlias(text)) return null
         val t = collapseDoubled(text.trim())
         if (t.isEmpty()) return null
-        for (e in entries) {
-            if (t == e.word) return Match(e.id, e.action, e.group, e.word, "exact")
-        }
-        return null
+        return literal(t)
     }
 
     /** 精确匹配：exact / contains / pinyin_exact（可靠，最优先）。匹配不到返回 null。
@@ -94,7 +190,7 @@ class CommandMatcher private constructor(
     fun matchStrictDetailed(text: String): StrictOutcome {
         if (isRetiredTapAlias(text)) return StrictOutcome(null, false)
         val t = collapseDoubled(text.trim())
-        if (t.isEmpty()) return StrictOutcome(null, false)
+        if (t.isEmpty() || objectOnly(t)) return StrictOutcome(null, false)
         val tp = pinyinOf(t)
 
         var best: Match? = null
@@ -108,8 +204,16 @@ class CommandMatcher private constructor(
             val method: String
             when {
                 t == e.word -> { score = 100; method = "exact" }
+                // 「闭网格」和「封闭网格」有明确的关闭语义，短别名「网格」不能反向打开。
+                e.action == "hide_grid" && e.word !in customWords && t.endsWith("网格") && t.length >= 3 &&
+                    e.word.length >= 4 && t.endsWith(e.word.takeLast(3)) -> { score = 90; method = "contains" }
                 t.contains(e.word) && e.word.length >= 2 -> { score = 90; method = "contains" }
-                e.word.contains(t) && t.length >= 2 -> { score = 88; method = "contains" }
+                // 终止会话的动作必须带动词。仅说「手机」「会话」不能从别名补出「锁上」「退出」。
+                e.word.contains(t) && t.length >= 2 && (e.word in customWords || when (e.action) {
+                    "lock_screen" -> t.startsWith("锁") || t.startsWith("熄")
+                    "exit_session" -> t.startsWith("退出")
+                    else -> true
+                }) -> { score = 88; method = "contains" }
                 tp == e.pinyin -> { score = 80; method = "pinyin_exact" }
                 else -> continue
             }
@@ -149,7 +253,9 @@ class CommandMatcher private constructor(
     fun matchFuzzyDetailed(text: String): StrictOutcome {
         if (isRetiredTapAlias(text)) return StrictOutcome(null, false)
         val t = collapseDoubled(text.trim())
-        if (t.isEmpty()) return StrictOutcome(null, false)
+        // 一句「放大图片」被切成「放大」和「点」时，残字不能再模糊补一次屏幕点击。
+        // 用户显式绑定「点」仍会在严格匹配阶段触发。
+        if (t.isEmpty() || t == "点" || objectOnly(t)) return StrictOutcome(null, false)
         val tp = pinyinOf(t)
 
         var best: Match? = null
@@ -190,6 +296,67 @@ class CommandMatcher private constructor(
         // 退役词保留为“拒绝执行”的比较对象：不能删掉竞争候选后，反而执行原来歧义的其他动作。
         // 同分且仍为轻点，保留轻点自身原有容错；原来更接近退役词的结果则不执行。
         if (best != null && best.matchedWord !in customWords) {
+            // 两字命令不能凭一个完全相同的音节补出另一个无关音节。
+            // 「双」决定点击次数，必须保留声母或韵母的有效线索。保留历史「撞击」的 uang 韵。
+            if (!ambiguousBest && t.length == 2 && best.matchedWord.length == 2) {
+                if (best.action == "double_tap" && !tp.substringBefore(' ').endsWith("uang"))
+                    return StrictOutcome(null, false)
+                if (best.action == "go_back") {
+                    val heard = tp.split(' ')
+                    val target = pinyinOf(best.matchedWord).split(' ')
+                    // 「回」的 u 介音会被写成 w。前一音完整时保留这种弱起音，不改全局拼音距离。
+                    val glide = heard.size == 2 && target.size == 2 && target[1] == "hui" &&
+                        target[0] == heard[0] && heard[1].startsWith('w')
+                    if (heard.size != 2 || target.size != 2 ||
+                        !glide && heard.indices.any { syllableCost(heard[it], target[it]) > .5 })
+                        return StrictOutcome(null, false)
+                }
+            }
+            // 「通知栏」末尾也需要读音证据，防止日常称呼被当成拉开面板。
+            if (!ambiguousBest && best.action == "show_notifications" && t.length == 3 &&
+                best.matchedWord.length == 3 &&
+                syllableCost(tp.substringAfterLast(' '), pinyinOf(best.matchedWord.takeLast(1))) > .5)
+                return StrictOutcome(null, false)
+            // 「我有天」只和「往右滑」的方向同音。缺少滑/滚的证据时不能靠中间一个音滑屏。
+            if (!ambiguousBest && best.action.startsWith("swipe_") && t.length == 3 &&
+                best.matchedWord.length == 3 && best.matchedWord.startsWith("往")) {
+                val heard = tp.split(' ')
+                val verb = pinyinOf(best.matchedWord.takeLast(1))
+                if (heard.size != 3 || heard.last() != verb &&
+                    (heard.first() !in setOf("wang", "xiang") || syllableCost(heard.last(), verb) > .5))
+                    return StrictOutcome(null, false)
+            }
+            // 「屏幕」是操作对象。仅这两个字不能表示返回主屏幕。
+            if (!ambiguousBest && best.action == "go_home" && t.endsWith("屏幕") &&
+                !pinyinOf(t.dropLast(2)).endsWith("zhu") && !t.startsWith("回"))
+                return StrictOutcome(null, false)
+            // 动词或对象中，至少有一组的两个音节都对得上声母或韵母。
+            // 保留「现思万格」的近音，拒绝仅首尾碰巧同音的「饮料价格」。
+            if (!ambiguousBest && (best.action == "hide_grid" || best.action == "show_grid") &&
+                best.matchedWord.length == 4 && t.length == 4) {
+                val heard = tp.split(' ')
+                val target = pinyinOf(best.matchedWord).split(' ')
+                if (heard.size == 4 && target.size == 4) {
+                    fun close(i: Int) = syllableCost(heard[i],target[i]) <= .5
+                    if (!(close(0) && close(1) || close(2) && close(3))) return StrictOutcome(null,false)
+                }
+            }
+            // 「重置密码」曾被听成「同置密码」。四个字不能只靠前两个音就下拉系统面板。
+            if (!ambiguousBest && (best.action == "show_notifications" || best.action == "show_quick_settings") &&
+                best.matchedWord.length == 4 && t.length == 4) {
+                val heard = tp.split(' ')
+                val target = pinyinOf(best.matchedWord).split(' ')
+                if (heard.size == 4 && target.size == 4 && (2..3).all { syllableCost(heard[it], target[it]) > .5 })
+                    return StrictOutcome(null, false)
+            }
+            // 仅靠末尾的「任务」不应切换应用。至少听清「最近」或「后台」里的一个音节。
+            if (!ambiguousBest && best.action == "open_recents" && t.endsWith("任务") &&
+                pinyinOf(t.dropLast(2)).split(' ').none { it in setOf("zui", "jin", "hou", "tai") })
+                return StrictOutcome(null, false)
+            // 独立的「长安」可以是长按的同音词。前面还有其他话时，不能拿这个地名猜操作。
+            if (!ambiguousBest && best.action == "long_press" && t.length > 2 &&
+                SpokenNumber.soundsLikeHold(t.takeLast(2)) && !t.endsWith("长按"))
+                return StrictOutcome(null, false)
             val retiredDistance = pinyinFuzzyDist(tp, pinyinOf("点一下"))
             val retiredScore = 70 - retiredDistance * 10
             if (retiredDistance >= 0 && (retiredScore > bestScore ||
@@ -198,27 +365,6 @@ class CommandMatcher private constructor(
             }
         }
         return if (ambiguousBest) StrictOutcome(null, true, tied.toList()) else StrictOutcome(best, false)
-    }
-
-    /** 在候选词里找与 text 拼音最接近的词（文字点击目标纠错，如「抖婴」→「抖音」）；无相近返回 null */
-    fun resolveClosest(text: String, candidates: List<String>): String? {
-        val t = text.trim()
-        if (t.isEmpty()) return null
-        if (candidates.any { it == t }) return t
-        val tp = pinyinOf(t)
-        // 单音节目标不做热词纠错：App 名/屏幕词都是多字词，单字（如「吧」ba）会被拼音模糊距离
-        // 误匹配到含该字的双字词（「贴吧」tie ba），造成「点击8→吧→贴吧」这类错误。
-        if (tp.split(" ").count { it.isNotEmpty() } <= 1) return null
-        var best: String? = null
-        var bestDist = Double.MAX_VALUE
-        for (c in candidates) {
-            val d = pinyinFuzzyDist(tp, pinyinOf(c))
-            if (d >= 0 && d < bestDist) {
-                bestDist = d
-                best = c
-            }
-        }
-        return best
     }
 
     /** 提取所有热词（命令词 + 别名，去重、长词优先），供识别引擎做 contextual biasing */
@@ -246,7 +392,15 @@ class CommandMatcher private constructor(
         return best
     }
 
+    // 同时是「前往主屏幕」和「屏幕截图」的一部分。单独的宾语不能决定动作。
+    // 保留页面文字和自定义绑定，严格、模糊两个入口都不能擅自补动词。
+    private fun objectOnly(text: String) = text == "屏幕" && literal(text) == null
+
     companion object {
+        // 近音匹配可能跳过开头的「别」。与原声复核共用这一道检查。
+        private val denial = Regex("""^(?:请|我)?(?:不(?:要|用|想|能|是|可以|必|(?=删|清|点|长按))|请勿|勿|(?:先|暂时)?别(?!的)|禁止)""")
+        internal fun startsWithDenial(text: String) = denial.containsMatchIn(text)
+        private val negativePrefix = Regex("(?:不要|不想|不用|不能|不可以|不必|不是|请勿|(?:^|请|先|暂时)(?:不|别))(?:再|帮我|给我|要)?$")
         /** 2026-11-05 用户删除“点一下”：不能经模糊兜底变成轻点或双击；听写内容不走此规则。 */
         internal fun isRetiredTapAlias(text: String): Boolean =
             collapseDoubled(text.filterNot { it.isWhitespace() }.trim('。', '，', '！', '？', '.', ',', '!', '?')) == "点一下"

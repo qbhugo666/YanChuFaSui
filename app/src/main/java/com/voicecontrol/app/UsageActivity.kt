@@ -2,12 +2,13 @@ package com.voicecontrol.app
 
 import android.app.AlertDialog
 import android.content.Intent
-import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
-import android.widget.LinearLayout
+import android.view.ViewGroup
+import android.widget.BaseAdapter
+import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
 import java.lang.ref.WeakReference
@@ -121,80 +122,62 @@ class UsageActivity : ThemedActivity() {
     }
 
     private fun render() {
-        val container = findViewById<LinearLayout>(R.id.usage_container)
-        container.removeAllViews()
-        val dp = { v: Int -> (v * resources.displayMetrics.density + 0.5f).toInt() }
-        val entries = UsageLog.all()
+        val entries = UsageLog.all().asReversed()
+        findViewById<TextView>(R.id.usage_count).text = "最近 48 小时 · ${entries.size} 条"
+        findViewById<ListView>(R.id.usage_container).apply {
+            emptyView = this@UsageActivity.findViewById(R.id.list_empty)
+            adapter = RecordAdapter(entries)
+        }
+    }
 
-        if (entries.isEmpty()) {
-            container.addView(TextView(this).apply {
-                text = "还没有使用记录\n开个会话说几句话，这里就会显示机器听到的话和执行的操作"
-                textSize = 14f
-                setTextColor(getColor(R.color.text_secondary))
-                setPadding(dp(4), dp(24), dp(4), 0)
+    private inner class RecordAdapter(private val entries: List<UsageLog.Entry>) : BaseAdapter() {
+        private val displays = arrayOfNulls<UsagePresentation>(entries.size)
+        override fun getCount() = entries.size
+        override fun getItem(position: Int) = entries[position]
+        override fun getItemId(position: Int) = position.toLong()
+        override fun areAllItemsEnabled() = false
+        override fun isEnabled(position: Int) = false
+
+        override fun getView(position: Int, recycled: View?, parent: ViewGroup): View {
+            val row = recycled ?: layoutInflater.inflate(R.layout.item_usage, parent, false)
+            val e = getItem(position)
+            val display = displays[position] ?: UsagePresentation.from(e).also { displays[position] = it }
+            row.findViewById<TextView>(R.id.usage_time).text = UsageLog.timeLabel(e.time)
+            row.findViewById<TextView>(R.id.usage_status).apply {
+                val failed = display.state == UsagePresentation.State.FAILED
+                text = display.state.label
+                visibility = if (display.state.label == null) View.GONE else View.VISIBLE
+                setTextColor(getColor(if (failed) R.color.usage_failed_ink else R.color.usage_missed_ink))
+                backgroundTintList = getColorStateList(if (failed) R.color.usage_failed_surface else R.color.usage_missed_surface)
+            }
+            row.findViewById<TextView>(R.id.usage_result).apply {
+                text = display.title
+                visibility = if (display.title == null) View.GONE else View.VISIBLE
+                val normal = display.state == UsagePresentation.State.NORMAL
+                setTextColor(getColor(if (normal) R.color.text_primary else R.color.text_secondary))
+                setTypeface(null, if (normal) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+            }
+            row.detail(R.id.usage_heard, e.heard.takeIf { it.isNotBlank() }?.let { "机器听到：${FeedbackText.plain(it).ifBlank { "表情" }}" })
+            row.detail(R.id.usage_review, when {
+                e.decisionLabel.isNotBlank() -> "二审：${AudioDecisionRouting.displayLabel(e.decisionLabel, e.audioDecision)}"
+                e.audioDecision.isNotBlank() -> "增强识别：${e.audioDecision}"
+                else -> null
             })
-            return
+            val intent = if (e.uid.isNotBlank() && e.heard.isNotBlank()) {
+                SpeechAudit.intentLabel(e.confirmedIntent)?.let { label ->
+                    val effect = SpeechAudit.ObservedEffect.entries.firstOrNull { it.name == e.observedEffect }?.label
+                    "我的本意：$label${effect?.let { " · $it" }.orEmpty()}"
+                }
+            } else null
+            row.detail(R.id.usage_intent, intent)
+            return row
         }
 
-        entries.asReversed().forEach { e ->   // 最新的在最上面
-            container.addView(TextView(this).apply {
-                text = UsageLog.timeLabel(e.time)
-                textSize = 12f
-                setTextColor(getColor(R.color.text_secondary))
-                setPadding(dp(4), dp(12), dp(4), 0)
-            })
-            // 识别原文（v0.57.0）：机器听到的话——旧记录没有此字段则跳过。
-            // v0.58 措辞修正（M5）：原文是 ASR 机器转写的猜测，不是用户亲口确认的话——
-            // 写「机器听到」避免误导排查
-            if (e.heard.isNotBlank()) {
-                container.addView(TextView(this).apply {
-                    text = "机器听到：${e.heard}"
-                    textSize = 13f
-                    setTextColor(getColor(R.color.text_secondary))
-                    setPadding(dp(4), dp(1), dp(4), 0)
-                })
-            }
-            // 声音复核处置（v0.58 M5）：普通列表只显示用户可读短标签；
-            // 置信度/耗时等专业详情见导出反馈的「二审详情」。旧记录只有详情串时降级显示详情
-            if (e.decisionLabel.isNotBlank()) {
-                container.addView(TextView(this).apply {
-                    text = "二审：${AudioDecisionRouting.displayLabel(e.decisionLabel, e.audioDecision)}"
-                    textSize = 11f
-                    setTextColor(getColor(R.color.text_secondary))
-                    setPadding(dp(4), dp(1), dp(4), dp(1))
-                })
-            } else if (e.audioDecision.isNotBlank()) {
-                container.addView(TextView(this).apply {
-                    text = "增强识别：${e.audioDecision}"
-                    textSize = 11f
-                    setTextColor(getColor(R.color.text_secondary))
-                    setPadding(dp(4), dp(1), dp(4), dp(1))
-                })
-            }
-            // 执行结果；heard 有值而 text 为空 = 这句话没触发任何操作（语气词/未命中）
-            container.addView(TextView(this).apply {
-                if (e.text.isNotBlank()) {
-                    text = e.text
-                    textSize = 15f
-                    setTextColor(getColor(R.color.text_primary))
-                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                } else {
-                    text = "（未触发操作）"
-                    textSize = 13f
-                    setTextColor(getColor(R.color.text_secondary))
-                }
-                setPadding(dp(4), dp(1), dp(4), dp(2))
-            })
-            if (e.uid.isNotBlank() && e.heard.isNotBlank()) {
-                SpeechAudit.intentLabel(e.confirmedIntent)?.let { label ->
-                    container.addView(TextView(this).apply {
-                        val effect = SpeechAudit.ObservedEffect.entries.firstOrNull { it.name == e.observedEffect }?.label
-                        text = "我的本意：$label${effect?.let { " · $it" }.orEmpty()}"
-                        textSize = 12f
-                        setTextColor(getColor(R.color.text_secondary))
-                        setPadding(dp(4), dp(2), dp(4), 0)
-                    })
-                }
+        // 复用行时同时重置内容和可见性，不让上一条的二审信息留在下一条上。
+        private fun View.detail(id: Int, value: String?) {
+            findViewById<TextView>(id).apply {
+                text = value?.let(FeedbackText::plain)
+                visibility = if (value == null) View.GONE else View.VISIBLE
             }
         }
     }

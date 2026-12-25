@@ -21,6 +21,24 @@ internal class SessionTiming(
 
     fun expired(now: Long): Boolean = now >= deadlineMs
     fun inReminderWindow(now: Long): Boolean = now in reminderMs until deadlineMs
+    fun canResetAt(now: Long, testBuild: Boolean): Boolean =
+        testBuild && confirmationsRemaining == 0 && inReminderWindow(now)
+
+    fun reminder(testBuild: Boolean): String = when {
+        confirmationsRemaining > 0 -> "请说「继续」"
+        testBuild -> "聆听即将结束\n说「重置」可重新计时"
+        else -> "聆听即将结束"
+    }
+
+    /** 2026-12-23 用户指定，仅调试版允许显式开始新一轮。原计时器不可延期。
+     * 识别和交付都必须落在同一轮的最终提醒内，队列里迟到的话不能重开麦克风。 */
+    fun nextRound(phrase: String, heardAt: Long?, now: Long, testBuild: Boolean,
+                  heardMode: String?, currentMode: String): SessionTiming? {
+        if (heardAt == null || heardAt > now || !canResetAt(heardAt, testBuild) || !inReminderWindow(now) ||
+            heardMode != "ordinary" || currentMode != "ordinary" ||
+            phrase.trim().trimEnd('。', '！', '!', '.', '，', ',') != "重置") return null
+        return SessionTiming(now, minutes)
+    }
 
     enum class Continuation { ADVANCED, EARLY, FINAL, EXPIRED }
 

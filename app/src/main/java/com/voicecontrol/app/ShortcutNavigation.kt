@@ -10,7 +10,7 @@ internal data class RecorderPage(val activity: String, val window: Int, val titl
 }
 
 internal class ShortcutNavigation {
-    data class Change(val opened: Boolean = false, val back: Boolean = false)
+    data class Change(val opened: Boolean = false, val back: Boolean = false, val home: Boolean = false)
     var owner = ""
         private set
     private val pages = ArrayList<RecorderPage>(8)
@@ -32,16 +32,20 @@ internal class ShortcutNavigation {
         explicitBack = back
     }
 
-    fun enter(pkg: String, page: RecorderPage?, isOrigin: Boolean, launchable: Boolean, time: Long): Change {
+    fun enter(pkg: String, page: RecorderPage?, isOrigin: Boolean, launchable: Boolean, time: Long,
+              isHome: Boolean = false): Change {
         if (owner != pkg) {
             val explicit = explicitLaunch == pkg && time - launchAt in 0..4000
             val opened = owner.isNotEmpty() && launchable && !isOrigin && !explicit
-            if (!isOrigin) explicitLaunch = null
+            val home = isHome && owner.isNotEmpty() && !explicit &&
+                !(explicitBack && actionAt >= 0 && time - actionAt in 0..4000)
+            if (!isOrigin || explicit) explicitLaunch = null
             owner = pkg
             pages.clear()
             actionAt = -1L
+            explicitBack = false
             if (page != null && !isOrigin) pages.add(page)
-            return Change(opened = opened)
+            return Change(opened = opened, home = home)
         }
         if (page == null || isOrigin) return Change()
         val last = pages.lastOrNull()

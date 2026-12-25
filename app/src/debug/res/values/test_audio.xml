@@ -1,0 +1,13 @@
+<resources>
+    <string name="test_audio_title">测试录音</string>
+    <string name="test_audio_enabled">测试录音已开启</string>
+    <string name="test_audio_bytes">本机已用 %1$s / 20 GB</string>
+    <string name="test_audio_kb">%1$d KB</string>
+    <string name="test_audio_mb">%1$.1f MB</string>
+    <string name="test_audio_gb">%1$.2f GB</string>
+    <string name="test_audio_last_issue">上次中断 %1$s · %2$s</string>
+    <string name="test_audio_busy">保存繁忙，部分声音未录下</string>
+    <string name="test_audio_failed">保存失败，3 秒后自动重试</string>
+    <string name="test_audio_space">已到上限或空间不足，腾出空间后自动恢复</string>
+    <string name="test_audio_notice">开启一次，每次聆听都会录音。退出聆听时保存并停录，下次自动开始。胶囊橙点表示开关已开。\n\n录音包括听写和周围谈话，私密场合请关闭。通话、共享收音、锁屏或遇到密码框时暂停。\n\n无损 WAV 仅保存在本机，每段最长 1 分钟。左声道是手机收音，右声道是处理后的声音。达到上限时停录，保留已有文件。</string>
+</resources>

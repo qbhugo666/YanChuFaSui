@@ -117,12 +117,12 @@ class ParameterRecoveryTest {
     /** 重复异步结果文案（2026-09-30 执行反馈分层轮）：完成/停止/中止/替换都带真实计数，不虚报 */
     @Test fun repeatOutcomeTextCarriesHonestCounts() {
         val t = CommandRouting.RepeatOutcomeText
-        assertEquals("→ 重复 3 次 · 已开始", t.started(3))
+        assertEquals("→ 重复 3 次（已开始）", t.started(3))
         // 2026-09-30 收尾轮口径：无手势完成回调——「已全部派发」而非「已完成」；
         // 750ms 间隔只降低连续长按互相打断的风险，不是完成证明
-        assertEquals("→ 重复 3 次 · 已全部派发", t.completed(3))
-        assertEquals("→ 重复已停止（第 2 次动作失败，已派发 1/3）", t.stoppedAt(1, 3))
-        assertEquals("→ 重复中止（会话结束，已派发 2/5）", t.cancelled(2, 5, "会话结束"))
+        assertEquals("→ 重复 3 次（已全部派发）", t.completed(3))
+        assertEquals("→ 第 2 次重复失败（已派发 1/3）", t.stoppedAt(1, 3))
+        assertEquals("→ 因会话结束停止重复（已派发 2/5）", t.cancelled(2, 5, "会话结束"))
         assertEquals("→ 重复被新请求替换（已派发 4/10）", t.replaced(4, 10))
         assertEquals("→ 重复被新命令中止（已派发 2/5）", t.supersededByCommand(2, 5))
     }
@@ -189,5 +189,22 @@ class ParameterRecoveryTest {
         }
         assertNull(CommandRouting.extractTapNumber("点一下"))
         assertNull(CommandRouting.extractTapNumber("点两下"))
+    }
+
+    @Test fun retryOfPointOrdinalRequiresAnEntireNumberAndACurrentButton() {
+        val visible = CommandRouting.UtteranceContext(false, true, false, 20, sliderNumbers = setOf(6))
+        fun plan(s: String, ctx: CommandRouting.UtteranceContext = visible) =
+            CommandRouting.planCommand(s, ctx, matcher)
+        for ((s,n) in listOf("电梯四" to 4, "电梯十一" to 11, "电梯3号" to 3)) {
+            assertEquals(s, CommandRouting.Decision.TapNumber(n, restored = true), plan(s))
+            assertFalse(plan(s, visible.copy(labelsVisible = false)) is CommandRouting.Decision.TapNumber)
+            assertFalse(plan(s, visible.copy(gridShowing = true)) is CommandRouting.Decision.TapNumber)
+            assertEquals(CommandRouting.DictationContentDecision.InsertText(s), CommandRouting.planDictationContent(s))
+        }
+        for (s in listOf("电梯六","电梯21","电梯4楼","电梯四号线","请坐电梯四","不点第四","点七身","点七声","点七生"))
+            assertFalse(s, plan(s) is CommandRouting.Decision.TapNumber)
+        assertEquals(CommandRouting.Decision.TapNumber(7),plan("点七"))
+        assertEquals(CommandRouting.Decision.TapNumber(4),plan("点第四"))
+        assertEquals(CommandRouting.Decision.TapNumber(6),plan("点击六"))
     }
 }

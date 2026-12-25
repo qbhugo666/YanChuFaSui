@@ -119,8 +119,13 @@ class M6ReplayRoutingTest {
         is CommandRouting.Decision.Repeat -> "repeat(param)"
         is CommandRouting.Decision.Replace -> "replace(param)"
         is CommandRouting.Decision.MoveCursor -> "move_cursor(param)"
-        CommandRouting.Decision.IgnoreCursorMove -> "no_match"
+        is CommandRouting.Decision.DeleteCharacters -> "delete_chars(param)"
+        CommandRouting.Decision.InvalidDeletion,
+        CommandRouting.Decision.IgnoreCursorMove, CommandRouting.Decision.IgnoreGridNumber,
+        CommandRouting.Decision.IgnoreNumber, CommandRouting.Decision.IgnoreAdjustment -> "no_match"
         is CommandRouting.Decision.GridZoom -> "grid_zoom(param)"
+        is CommandRouting.Decision.LayoutGrid -> "grid_layout(param)"
+        is CommandRouting.Decision.AdjustSlider -> "slider(param)"
         is CommandRouting.Decision.Ambiguous -> "ambiguous"
         is CommandRouting.Decision.NoMatch -> "no_match"
     }

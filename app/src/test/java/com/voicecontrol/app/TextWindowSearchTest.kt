@@ -6,8 +6,11 @@ import org.junit.Test
 class TextWindowSearchTest {
     @Test fun meaningfulResourceNamesAreIndependentOfPackage() {
         val next = TextWindowSearch.Name("下一个")
-        for (id in listOf("com.zhihu.android:id/next_arrow_view", "other.app:id/btnNext"))
+        for (id in listOf("com.zhihu.android:id/next_arrow_view", "other.app:id/btnNext",
+                "other.app:id/next_answer_button", "other.app:id/btnNextItem"))
             assertTrue(next.matchesResource(id))
+        assertTrue(TextWindowSearch.Name("上一条").matchesResource("other.app:id/btnPreviousAnswer"))
+        assertFalse(next.matches("下一个回答", null))
         for (id in listOf("other:id/container_layout_view", "other:id/next_payment", "other:id/arrow", "other:id/ea7"))
             assertFalse(next.matchesResource(id))
         assertTrue(TextWindowSearch.Name("展开全文").matchesResource("other:id/expandTextButton"))

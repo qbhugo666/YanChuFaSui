@@ -11,9 +11,9 @@
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="粘贴之前导出的配置文字（微信收藏/文件传输助手里的那段）"
+        android:text="粘贴之前导出的个人配置文字。"
         android:textColor="@color/text_secondary"
-        android:textSize="12sp" />
+        android:textSize="14sp" />
 
     <EditText
         android:id="@+id/et_config_import"
@@ -21,10 +21,15 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
         android:gravity="top"
+        android:background="@drawable/bg_input"
+        android:textColorHint="@color/text_secondary"
+        android:padding="14dp"
         android:hint="长按此处粘贴"
         android:importantForAutofill="no"
         android:inputType="textMultiLine"
-        android:minHeight="160dp"
+        android:minHeight="110dp"
+        android:maxHeight="210dp"
+        android:scrollbars="vertical"
         android:textColor="@color/text_primary"
         android:textSize="14sp" />
 
@@ -36,5 +41,5 @@
         android:layout_marginBottom="4dp"
         android:text=""
         android:textColor="@color/text_secondary"
-        android:textSize="12sp" />
+        android:textSize="14sp" />
 </LinearLayout>

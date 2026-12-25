@@ -5,5 +5,15 @@
         <item name="android:statusBarColor">@color/page_bg</item>
         <item name="android:navigationBarColor">@color/page_bg</item>
         <item name="android:windowBackground">@color/page_bg</item>
+        <item name="android:colorAccent">@color/session_tint_text</item>
+        <item name="android:colorControlActivated">@color/accent_brand</item>
+        <item name="android:alertDialogTheme">@style/VoiceAlert</item>
+    </style>
+    <style name="VoiceAlert" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowAnimationStyle">@style/VoiceDialogMotion</item>
+        <item name="android:windowBackground">@drawable/bg_dialog</item>
+        <item name="android:colorAccent">@color/session_tint_text</item>
+        <item name="android:windowMinWidthMinor">88%</item>
+        <item name="android:windowMinWidthMajor">55%</item>
     </style>
 </resources>

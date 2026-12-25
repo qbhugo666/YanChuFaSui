@@ -1,714 +1,168 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- 设置页 v0.56.3：新拟物精修版。外观(深色模式) / 语音(识别语言/灵敏度/自定义指令/个人词典/微信支持) / 反馈(震动) / 服务(无障碍) / 关于；
-     根布局套 ScrollView（内容超出屏幕可滚动）。卡片=NeuCardView 真模糊双阴影，
-     ScrollView 与内容容器 clipChildren=false 放行越边软阴影 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:background="@color/page_bg"
-    android:paddingStart="16dp"
-    android:paddingEnd="16dp">
-
-    <!-- 顶栏 -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <ImageView
-            android:id="@+id/btn_back"
-            android:layout_width="24dp"
-            android:layout_height="24dp"
-            android:contentDescription="返回"
-            android:src="@drawable/ic_back"
-            android:clickable="true"
-            android:focusable="true" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
-            android:text="设置"
-            android:textColor="@color/text_primary"
-            android:textSize="20sp"
-            android:textStyle="bold" />
+    style="@style/PageRoot">
+    <LinearLayout style="@style/PageHeader">
+        <ImageView android:id="@+id/btn_back" style="@style/HeaderBack" />
+        <TextView style="@style/PageTitle" android:text="设置" />
     </LinearLayout>
+    <View android:id="@+id/scroll_edge" style="@style/ScrollEdge" />
+    <ScrollView android:id="@+id/settings_scroll" style="@style/BodyScroll">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:paddingStart="@dimen/surface_gutter" android:paddingEnd="@dimen/surface_gutter" android:paddingBottom="42dp"
+            android:orientation="vertical">
 
-    <ScrollView
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:layout_marginTop="12dp"
-        android:scrollbars="none"
-        android:overScrollMode="never"
-        android:clipChildren="false">
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:clipChildren="false"
-            android:paddingBottom="20dp">
-
-            <!-- 语音 -->
-            <com.voicecontrol.app.NeuCardView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:orientation="vertical"
-                app:neuCornerRadius="22dp"
-                app:neuBlur="8dp"
-                app:neuOffset="4dp"
-                app:neuLightColor="@color/neu_hi"
-                app:neuDarkColor="@color/neu_lo"
-                app:neuSurfaceColor="@color/neu_bg">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:paddingStart="20dp"
-                    android:paddingEnd="20dp"
-                    android:paddingTop="16dp"
-                    android:text="语音"
-                    android:textColor="@color/text_label"
-                    android:textSize="12sp"
-                    android:textStyle="bold"
-                    android:letterSpacing="0.15" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="50dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingStart="18dp"
-                    android:paddingEnd="18dp">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="识别语言"
-                        android:textColor="@color/text_primary"
-                        android:textSize="16sp" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="普通话"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="15sp" />
+            <TextView style="@style/PanelHeading" android:text="个性化" />
+            <com.voicecontrol.app.NeuCardView style="@style/PanelGroup">
+                <LinearLayout style="@style/PanelRow" android:minHeight="64dp" android:id="@+id/row_shortcuts">
+                    <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+                        android:layout_height="wrap_content" android:orientation="vertical">
+                        <TextView style="@style/PanelLabel" android:text="快捷操作" />
+                        <TextView style="@style/PanelNote" android:text="录下常用步骤，一句话执行" />
+                    </LinearLayout>
+                    <ImageView style="@style/RowArrow" android:contentDescription="@null" />
                 </LinearLayout>
-
-                <View
-                    android:layout_width="match_parent"
-                    android:layout_height="0.5dp"
-                    android:layout_marginStart="18dp"
-                    android:background="@color/divider" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal"
-                    android:paddingStart="18dp"
-                    android:paddingEnd="18dp"
-                    android:paddingTop="14dp">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="识别灵敏度"
-                        android:textColor="@color/text_primary"
-                        android:textSize="16sp" />
-
-                    <TextView
-                        android:id="@+id/tv_sens_value"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="5（默认推荐）"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="15sp" />
+                <View style="@style/PanelDivider" />
+                <LinearLayout style="@style/PanelRow" android:minHeight="64dp" android:id="@+id/row_custom_say">
+                    <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+                        android:layout_height="wrap_content" android:orientation="vertical">
+                        <TextView style="@style/PanelLabel" android:text="自定义指令" />
+                        <TextView style="@style/PanelNote" android:text="比如，把「退一步」设为返回口令" />
+                    </LinearLayout>
+                    <ImageView style="@style/RowArrow" android:contentDescription="@null" />
                 </LinearLayout>
+                <View style="@style/PanelDivider" />
+                <TextView style="@style/SettingLink" android:id="@+id/row_custom_vocab" android:text="个人词典" />
+            </com.voicecontrol.app.NeuCardView>
 
+            <TextView style="@style/PanelHeading" android:text="语音与会话" />
+            <com.voicecontrol.app.NeuCardView style="@style/PanelGroup">
+                <LinearLayout style="@style/PanelRow" android:id="@+id/card_session_time">
+                    <com.voicecontrol.app.SettingLine
+                        android:layout_width="0dp" android:layout_weight="1"
+                        android:layout_height="wrap_content">
+                        <TextView style="@style/PanelLabel" android:text="会话时长" />
+                        <TextView style="@style/SettingValue" android:id="@+id/tv_session_time" />
+                    </com.voicecontrol.app.SettingLine>
+                    <ImageView style="@style/RowArrow" android:contentDescription="@null" />
+                </LinearLayout>
+                <View style="@style/PanelDivider" />
+                <com.voicecontrol.app.SettingLine style="@style/OptionRow" android:minHeight="52dp">
+                    <TextView style="@style/PanelLabel" android:text="识别语言" />
+                    <TextView style="@style/SettingValue" android:textColor="@color/panel_note" android:text="普通话" />
+                </com.voicecontrol.app.SettingLine>
+                <View style="@style/PanelDivider" />
+                <com.voicecontrol.app.SettingLine style="@style/OptionRow" android:minHeight="44dp"
+                    android:paddingTop="14dp" android:paddingBottom="2dp">
+                    <TextView style="@style/PanelLabel" android:text="识别灵敏度" />
+                    <TextView style="@style/SensitivityValue" android:id="@+id/tv_sens_value" android:text="5" />
+                </com.voicecontrol.app.SettingLine>
                 <SeekBar
                     android:id="@+id/seek_sensitivity"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="20dp"
-                    android:layout_marginEnd="20dp"
+                    android:layout_height="48dp"
+                    android:contentDescription="识别灵敏度"
+                    android:layout_marginStart="18dp"
+                    android:layout_marginEnd="18dp"
+                    android:paddingStart="0dp" android:paddingEnd="0dp"
                     android:max="9"
-                    android:progress="5"
+                    android:progress="4"
                     android:minHeight="6dp"
                     android:maxHeight="6dp"
                     android:progressDrawable="@drawable/neu_slider_track"
                     android:thumb="@drawable/neu_slider_thumb"
                     android:thumbOffset="0dp"
                     android:splitTrack="false" />
-
-                <TextView
-                    android:id="@+id/tv_sens_hint"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:paddingStart="18dp"
-                    android:paddingEnd="18dp"
-                    android:paddingTop="2dp"
-                    android:text="5 为日常推荐 · 9 弱声优化 · 10 远场收音。越高越灵敏，误识别也随之增多；下次会话生效。"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="12sp" />
-
-                <View
-                    android:layout_width="match_parent"
-                    android:layout_height="0.5dp"
-                    android:layout_marginStart="18dp"
-                    android:background="@color/divider" />
-
-                <LinearLayout
-                    android:id="@+id/row_custom_say"
-                    android:layout_width="match_parent"
-                    android:layout_height="50dp"
-                    android:background="@drawable/row_press"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingStart="18dp"
-                    android:paddingEnd="18dp"
-                    android:clickable="true"
-                    android:focusable="true">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="自定义指令"
-                        android:textColor="@color/text_primary"
-                        android:textSize="16sp" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="用自己的话下指令"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="15sp" />
-
-                    <ImageView
-                        android:layout_width="8dp"
-                        android:layout_height="14dp"
-                        android:layout_marginStart="8dp"
-                        android:contentDescription="@null"
-                        android:src="@drawable/ic_chevron" />
-                </LinearLayout>
-
-                <View
-                    android:layout_width="match_parent"
-                    android:layout_height="0.5dp"
-                    android:layout_marginStart="18dp"
-                    android:background="@color/divider" />
-
-                <LinearLayout
-                    android:id="@+id/row_custom_vocab"
-                    android:layout_width="match_parent"
-                    android:layout_height="50dp"
-                    android:background="@drawable/row_press"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingStart="18dp"
-                    android:paddingEnd="18dp"
-                    android:clickable="true"
-                    android:focusable="true">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="个人词典"
-                        android:textColor="@color/text_primary"
-                        android:textSize="16sp" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="人名、地名优先识别"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="15sp" />
-
-                    <ImageView
-                        android:layout_width="8dp"
-                        android:layout_height="14dp"
-                        android:layout_marginStart="8dp"
-                        android:contentDescription="@null"
-                        android:src="@drawable/ic_chevron" />
-                </LinearLayout>
-
-                <View
-                    android:layout_width="match_parent"
-                    android:layout_height="0.5dp"
-                    android:layout_marginStart="18dp"
-                    android:background="@color/divider" />
-                <TextView
-                    android:id="@+id/row_shortcuts"
-                    android:layout_width="match_parent"
-                    android:layout_height="50dp"
-                    android:background="@drawable/row_press"
-                    android:paddingStart="18dp"
-                    android:paddingEnd="18dp"
-                    android:gravity="center_vertical"
-                    android:drawableEnd="@drawable/ic_chevron"
-                    android:focusable="true"
-                    android:text="快捷操作"
-                    android:textColor="@color/text_primary"
-                    android:textSize="16sp" />
-
-            </com.voicecontrol.app.NeuCardView>
-
-            <com.voicecontrol.app.NeuCardView
-                android:id="@+id/card_session_time"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:minHeight="58dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical"
-                android:paddingStart="18dp"
-                android:paddingEnd="18dp"
-                android:paddingTop="12dp"
-                android:paddingBottom="12dp"
-                android:clickable="true"
-                android:focusable="true"
-                app:neuCornerRadius="22dp"
-                app:neuBlur="8dp"
-                app:neuOffset="4dp"
-                app:neuLightColor="@color/neu_hi"
-                app:neuDarkColor="@color/neu_lo"
-                app:neuSurfaceColor="@color/neu_bg">
-
-                <TextView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="会话时长"
-                    android:textColor="@color/text_primary"
-                    android:textSize="16sp" />
-
-                <TextView
-                    android:id="@+id/tv_session_time"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="14sp" />
-
-                <ImageView
-                    android:layout_width="8dp"
-                    android:layout_height="14dp"
-                    android:layout_marginStart="8dp"
-                    android:contentDescription="@null"
-                    android:src="@drawable/ic_chevron" />
-            </com.voicecontrol.app.NeuCardView>
-
-            <!-- 外观 -->
-            <com.voicecontrol.app.NeuCardView
-                android:id="@+id/card_appearance"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:orientation="vertical"
-                android:clickable="true"
-                android:focusable="true"
-                app:neuCornerRadius="22dp"
-                app:neuBlur="8dp"
-                app:neuOffset="4dp"
-                app:neuLightColor="@color/neu_hi"
-                app:neuDarkColor="@color/neu_lo"
-                app:neuSurfaceColor="@color/neu_bg">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:paddingStart="20dp"
-                    android:paddingEnd="20dp"
-                    android:paddingTop="16dp"
-                    android:text="外观"
-                    android:textColor="@color/text_label"
-                    android:textSize="12sp"
-                    android:textStyle="bold"
-                    android:letterSpacing="0.15" />
-
-                <LinearLayout
-                    android:id="@+id/row_dark_mode"
-                    android:layout_width="match_parent"
-                    android:layout_height="50dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingStart="18dp"
-                    android:paddingEnd="18dp">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="深色模式"
-                        android:textColor="@color/text_primary"
-                        android:textSize="16sp" />
-
-                    <TextView
-                        android:id="@+id/tv_dark_value"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="跟随系统"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="15sp" />
-
-                    <ImageView
-                        android:layout_width="8dp"
-                        android:layout_height="14dp"
-                        android:layout_marginStart="8dp"
-                        android:contentDescription="@null"
-                        android:src="@drawable/ic_chevron" />
+                <com.voicecontrol.app.SettingLine style="@style/OptionRow"
+                    android:paddingTop="0dp" android:paddingBottom="2dp" android:minHeight="50dp">
+                    <TextView android:id="@+id/tv_sens_hint" style="@style/PanelNote"
+                        android:layout_marginTop="0dp" android:text="调得过高可能误触，下次聆听生效。" />
+                    <Button android:id="@+id/btn_sens_help" style="@style/SoftAction"
+                        android:paddingStart="8dp" android:paddingEnd="8dp" android:minWidth="64dp"
+                        android:paddingTop="0dp" android:paddingBottom="0dp"
+                        android:textSize="14sp" android:text="怎么调" />
+                </com.voicecontrol.app.SettingLine>
+                <LinearLayout android:id="@+id/sens_guide" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:orientation="vertical"
+                    android:visibility="gone" android:paddingBottom="12dp">
+                    <View style="@style/PanelDivider" android:layout_marginBottom="10dp" />
+                    <com.voicecontrol.app.SettingLine style="@style/GuideLine">
+                        <TextView style="@style/RowLabel" android:textSize="15sp" android:text="经常漏听指令" />
+                        <TextView style="@style/GuideAdvice" android:text="试着调高一格"
+                            android:drawableStart="@drawable/ic_lucide_arrow_up" />
+                    </com.voicecontrol.app.SettingLine>
+                    <com.voicecontrol.app.SettingLine style="@style/GuideLine">
+                        <TextView style="@style/RowLabel" android:textSize="15sp" android:text="环境声也会触发" />
+                        <TextView style="@style/GuideAdvice" android:text="试着调低一格"
+                            android:drawableStart="@drawable/ic_lucide_arrow_down" />
+                    </com.voicecontrol.app.SettingLine>
+                    <TextView style="@style/PanelNote" android:layout_marginTop="8dp"
+                        android:paddingStart="18dp" android:paddingEnd="18dp"
+                        android:text="可以先从默认的 5 档开始。\n如果一句话常被分成两段，可以试试 9 或 10 档。" />
                 </LinearLayout>
             </com.voicecontrol.app.NeuCardView>
 
-            <!-- 反馈 -->
-            <com.voicecontrol.app.NeuCardView
-                android:id="@+id/card_feedback"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:orientation="vertical"
-                android:clickable="true"
-                android:focusable="true"
-                app:neuCornerRadius="22dp"
-                app:neuBlur="8dp"
-                app:neuOffset="4dp"
-                app:neuLightColor="@color/neu_hi"
-                app:neuDarkColor="@color/neu_lo"
-                app:neuSurfaceColor="@color/neu_bg">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:paddingStart="20dp"
-                    android:paddingEnd="20dp"
-                    android:paddingTop="16dp"
-                    android:text="反馈"
-                    android:textColor="@color/text_label"
-                    android:textSize="12sp"
-                    android:textStyle="bold"
-                    android:letterSpacing="0.15" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="50dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingStart="18dp"
-                    android:paddingEnd="18dp">
-
-                    <TextView
-                        android:layout_width="0dp"
+            <TextView style="@style/PanelHeading" android:text="外观与反馈" />
+            <com.voicecontrol.app.NeuCardView style="@style/PanelGroup">
+                <LinearLayout style="@style/PanelRow" android:id="@+id/card_appearance">
+                    <com.voicecontrol.app.SettingLine
+                        android:layout_width="0dp" android:layout_weight="1"
                         android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="震动反馈"
-                        android:textColor="@color/text_primary"
-                        android:textSize="16sp" />
-
+                        android:id="@+id/row_dark_mode">
+                        <TextView style="@style/PanelLabel" android:text="深色模式" />
+                        <TextView style="@style/SettingValue" android:id="@+id/tv_dark_value" android:text="跟随系统" />
+                    </com.voicecontrol.app.SettingLine>
+                    <ImageView style="@style/RowArrow" android:contentDescription="@null" />
+                </LinearLayout>
+                <View style="@style/PanelDivider" />
+                <LinearLayout style="@style/PanelRow" android:id="@+id/card_feedback"
+                    android:paddingTop="2dp" android:paddingBottom="2dp">
+                    <TextView style="@style/PanelLabel" android:layout_width="0dp"
+                        android:layout_weight="1" android:text="震动反馈" />
                     <Switch
                         android:id="@+id/sw_vibrate"
-                        android:layout_width="46dp"
-                        android:layout_height="26dp"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
                         android:track="@drawable/neu_switch_track"
                         android:thumb="@drawable/neu_switch_thumb"
                         android:thumbOffset="2dp"
+                        android:gravity="center_vertical"
+                        android:contentDescription="震动反馈"
                         android:textOn=""
                         android:textOff="" />
                 </LinearLayout>
             </com.voicecontrol.app.NeuCardView>
 
-            <!-- 服务 -->
-            <com.voicecontrol.app.NeuCardView
-                android:id="@+id/card_service"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:orientation="vertical"
-                android:clickable="true"
-                android:focusable="true"
-                app:neuCornerRadius="22dp"
-                app:neuBlur="8dp"
-                app:neuOffset="4dp"
-                app:neuLightColor="@color/neu_hi"
-                app:neuDarkColor="@color/neu_lo"
-                app:neuSurfaceColor="@color/neu_bg">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:paddingStart="20dp"
-                    android:paddingEnd="20dp"
-                    android:paddingTop="16dp"
-                    android:text="服务"
-                    android:textColor="@color/text_label"
-                    android:textSize="12sp"
-                    android:textStyle="bold"
-                    android:letterSpacing="0.15" />
-
-                <LinearLayout
-                    android:id="@+id/row_accessibility"
-                    android:layout_width="match_parent"
-                    android:layout_height="50dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingStart="18dp"
-                    android:paddingEnd="18dp">
-
-                    <TextView
-                        android:layout_width="0dp"
+            <TextView style="@style/PanelHeading" android:layout_marginTop="15dp" android:text="系统与备份" />
+            <com.voicecontrol.app.NeuCardView style="@style/PanelGroup">
+                <LinearLayout style="@style/PanelRow" android:minHeight="58dp" android:id="@+id/card_service">
+                    <com.voicecontrol.app.SettingLine
+                        android:layout_width="0dp" android:layout_weight="1"
                         android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="无障碍服务"
-                        android:textColor="@color/text_primary"
-                        android:textSize="16sp" />
-
-                    <TextView
-                        android:id="@+id/tv_a11y_state"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="已开启"
-                        android:textColor="#34C759"
-                        android:textSize="15sp" />
-
-                    <ImageView
-                        android:layout_width="8dp"
-                        android:layout_height="14dp"
-                        android:layout_marginStart="8dp"
-                        android:contentDescription="@null"
-                        android:src="@drawable/ic_chevron" />
+                        android:id="@+id/row_accessibility">
+                        <TextView style="@style/PanelLabel" android:text="无障碍服务" />
+                        <TextView style="@style/SettingValue" android:id="@+id/tv_a11y_state" />
+                    </com.voicecontrol.app.SettingLine>
+                    <ImageView style="@style/RowArrow" android:contentDescription="@null" />
                 </LinearLayout>
+                <View style="@style/PanelDivider" />
+                <TextView style="@style/SettingLink" android:minHeight="58dp" android:id="@+id/row_config_export"
+                    android:text="导出个人配置" />
+                <View style="@style/PanelDivider" />
+                <TextView style="@style/SettingLink" android:minHeight="58dp" android:id="@+id/row_config_import"
+                    android:text="导入个人配置" />
+                <View style="@style/PanelDivider" />
+                <TextView style="@style/SettingLink" android:minHeight="58dp" android:id="@+id/row_lab"
+                    android:text="@string/lab_title" />
             </com.voicecontrol.app.NeuCardView>
 
-            <!-- 备份（v0.49.0）：导出/导入个人配置，换机/重装免重设 -->
-            <com.voicecontrol.app.NeuCardView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:orientation="vertical"
-                app:neuCornerRadius="22dp"
-                app:neuBlur="8dp"
-                app:neuOffset="4dp"
-                app:neuLightColor="@color/neu_hi"
-                app:neuDarkColor="@color/neu_lo"
-                app:neuSurfaceColor="@color/neu_bg">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:paddingStart="20dp"
-                    android:paddingEnd="20dp"
-                    android:paddingTop="16dp"
-                    android:text="备份"
-                    android:textColor="@color/text_label"
-                    android:textSize="12sp"
-                    android:textStyle="bold"
-                    android:letterSpacing="0.15" />
-
-                <LinearLayout
-                    android:id="@+id/row_config_export"
-                    android:layout_width="match_parent"
-                    android:layout_height="50dp"
-                    android:background="@drawable/row_press"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingStart="18dp"
-                    android:paddingEnd="18dp"
-                    android:clickable="true"
-                    android:focusable="true">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="导出个人配置"
-                        android:textColor="@color/text_primary"
-                        android:textSize="16sp" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="复制指令/词典/设置"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="15sp" />
-
-                    <ImageView
-                        android:layout_width="8dp"
-                        android:layout_height="14dp"
-                        android:layout_marginStart="8dp"
-                        android:contentDescription="@null"
-                        android:src="@drawable/ic_chevron" />
-                </LinearLayout>
-
-                <View
-                    android:layout_width="match_parent"
-                    android:layout_height="0.5dp"
-                    android:layout_marginStart="18dp"
-                    android:background="@color/divider" />
-
-                <LinearLayout
-                    android:id="@+id/row_config_import"
-                    android:layout_width="match_parent"
-                    android:layout_height="50dp"
-                    android:background="@drawable/row_press"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingStart="18dp"
-                    android:paddingEnd="18dp"
-                    android:clickable="true"
-                    android:focusable="true">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="导入个人配置"
-                        android:textColor="@color/text_primary"
-                        android:textSize="16sp" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="粘贴导出的文字恢复"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="15sp" />
-
-                    <ImageView
-                        android:layout_width="8dp"
-                        android:layout_height="14dp"
-                        android:layout_marginStart="8dp"
-                        android:contentDescription="@null"
-                        android:src="@drawable/ic_chevron" />
-                </LinearLayout>
-            </com.voicecontrol.app.NeuCardView>
-
-            <!-- 关于 -->
-            <com.voicecontrol.app.NeuCardView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:layout_marginBottom="8dp"
-                android:orientation="vertical"
-                app:neuCornerRadius="22dp"
-                app:neuBlur="8dp"
-                app:neuOffset="4dp"
-                app:neuLightColor="@color/neu_hi"
-                app:neuDarkColor="@color/neu_lo"
-                app:neuSurfaceColor="@color/neu_bg">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:paddingStart="20dp"
-                    android:paddingEnd="20dp"
-                    android:paddingTop="16dp"
-                    android:text="关于"
-                    android:textColor="@color/text_label"
-                    android:textSize="12sp"
-                    android:textStyle="bold"
-                    android:letterSpacing="0.15" />
-
-                <LinearLayout
-                    android:id="@+id/row_about"
-                    android:layout_width="match_parent"
-                    android:layout_height="50dp"
-                    android:background="@drawable/row_press"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingStart="18dp"
-                    android:paddingEnd="18dp"
-                    android:clickable="true"
-                    android:focusable="true">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="关于言出法随"
-                        android:textColor="@color/text_primary"
-                        android:textSize="16sp" />
-
-                    <ImageView
-                        android:layout_width="8dp"
-                        android:layout_height="14dp"
-                        android:contentDescription="@null"
-                        android:src="@drawable/ic_chevron" />
-                </LinearLayout>
-
-                <View
-                    android:layout_width="match_parent"
-                    android:layout_height="0.5dp"
-                    android:layout_marginStart="18dp"
-                    android:background="@color/divider" />
-
-                <LinearLayout
-                    android:id="@+id/row_coffee"
-                    android:layout_width="match_parent"
-                    android:layout_height="50dp"
-                    android:background="@drawable/row_press"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingStart="18dp"
-                    android:paddingEnd="18dp"
-                    android:clickable="true"
-                    android:focusable="true">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="请作者喝杯咖啡"
-                        android:textColor="@color/text_primary"
-                        android:textSize="16sp" />
-
-                    <ImageView
-                        android:layout_width="8dp"
-                        android:layout_height="14dp"
-                        android:contentDescription="@null"
-                        android:src="@drawable/ic_chevron" />
-                </LinearLayout>
-
-                <View
-                    android:layout_width="match_parent"
-                    android:layout_height="0.5dp"
-                    android:layout_marginStart="18dp"
-                    android:background="@color/divider" />
-
-                <LinearLayout
-                    android:id="@+id/row_contact"
-                    android:layout_width="match_parent"
-                    android:layout_height="50dp"
-                    android:background="@drawable/row_press"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingStart="18dp"
-                    android:paddingEnd="18dp"
-                    android:clickable="true"
-                    android:focusable="true">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="反馈与联系"
-                        android:textColor="@color/text_primary"
-                        android:textSize="16sp" />
-
-                    <ImageView
-                        android:layout_width="8dp"
-                        android:layout_height="14dp"
-                        android:contentDescription="@null"
-                        android:src="@drawable/ic_chevron" />
-                </LinearLayout>
-            </com.voicecontrol.app.NeuCardView>
+            <TextView style="@style/PanelHeading" android:layout_marginTop="15dp" android:text="关于与支持" />
+            <LinearLayout style="@style/SupportLinks">
+                <TextView style="@style/LinkRow" android:id="@+id/row_about" android:text="关于言出法随" />
+                <View style="@style/PanelDivider" />
+                <TextView style="@style/LinkRow" android:id="@+id/row_contact" android:text="@string/contact_title" />
+                <View style="@style/PanelDivider" />
+                <TextView style="@style/LinkRow" android:id="@+id/row_coffee" android:text="@string/coffee_title"
+                    android:drawableEnd="@drawable/ic_lucide_arrow_up_right" />
+            </LinearLayout>
         </LinearLayout>
     </ScrollView>
 </LinearLayout>

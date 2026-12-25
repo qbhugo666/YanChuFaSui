@@ -33,8 +33,7 @@ import android.view.animation.LinearInterpolator
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
-import org.json.JSONObject
-import java.io.File
+import com.voicecontrol.app.SliderControl.Result as SliderResult
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -61,7 +60,7 @@ open class VoiceControlService : AccessibilityService() {
         }
         private const val TAG = "VoiceControlService"
 
-        // 滑动手势总时长（毫秒）：420ms 扫过短边 42% → 抬指速度≈1350px/s，触发系统惯性滑行（iOS 轻扫手感）
+        // 内容页沿屏幕短边 40% 的距离轻扫，380ms。
         private const val SWIPE_GESTURE_MS = 380L
 
         // 系统页（桌面等）滑动时长：压在长按阈值之下，防误入桌面编辑模式
@@ -104,13 +103,9 @@ open class VoiceControlService : AccessibilityService() {
          * 未动），点击/长按格与它对齐。纯函数（无 Android 依赖），JVM 全格验证 1~12。
          */
         fun gridCellCenterNormalized(number: Int, cols: Int = GRID_COLS, rows: Int = GRID_ROWS): Pair<Float, Float> {
-            val col = (number - 1) % cols
-            val row = (number - 1) / cols   // 按行填充：行进位 = 列数（不是行数）
-            return (col + 0.5f) / cols to (row + 0.5f) / rows
+            val area = VoiceGrid.Page(VoiceGrid(cols, rows)).cell(number)
+            return area.x to area.y
         }
-
-        // 网格缩放最大层级（全屏算第 1 层，最多缩到第 6 层 = 缩 5 次，到手指精度为止）
-        const val MAX_GRID_LEVEL = 6
 
         // 媒体音量安全上限（百分比）。用户亲自定的安全设计，与看门狗同级，不可动：
         // 真实事故（2026 年）：抖音外放被误识别成「增加音量」循环加满 100%，
@@ -121,6 +116,9 @@ open class VoiceControlService : AccessibilityService() {
         @Volatile
         private var instance: VoiceControlService? = null
         internal val shortcuts get() = instance?.shortcutController
+        internal fun cancelSwipeCheck() { instance?.swipeFallback?.reset() }
+        internal fun motionPage(): Any? = instance?.motionPage
+        internal fun labService(): VoiceControlService? = instance
 
         /** 供识别服务调用：执行某个动作标识，返回是否成功派发。无障碍服务未开启时返回 false。 */
         fun execute(action: String): Boolean {
@@ -134,8 +132,19 @@ open class VoiceControlService : AccessibilityService() {
         /** 无障碍服务是否已连接（已开启） */
         fun isReady(): Boolean = instance != null
 
+        /** 声音候选与界面文字冲突时保留屏幕原名。查询失败也不代点。 */
+        internal fun noVisibleTextConflict(word: String): Boolean = runCatching {
+            val root = instance?.rootInActiveWindow ?: return false
+            try {
+                val nodes = root.findAccessibilityNodeInfosByText(word) ?: return false
+                try { nodes.none { it.isVisibleToUser } }
+                finally { nodes.forEach { it.recycle() } }
+            } finally { root.recycle() }
+        }.getOrDefault(false)
+
         /** 显示顶部横条（会话开始） */
-        fun showBar() {
+        fun showBar(onRestore: Runnable) {
+            restoreBar = onRestore
             sessionActive = true
             instance?.doShowBar()
         }
@@ -143,6 +152,7 @@ open class VoiceControlService : AccessibilityService() {
         /** 隐藏顶部横条（会话结束） */
         fun hideBar() {
             sessionActive = false
+            restoreBar = null
             instance?.shortcutController?.stop()
             instance?.doHideBar()
         }
@@ -150,15 +160,19 @@ open class VoiceControlService : AccessibilityService() {
         /** 会话是否进行中：横条可见性的唯一依据（横条是会话的镜子，不是无障碍服务的镜子） */
         @Volatile
         private var sessionActive = false
+        @Volatile private var restoreBar: Runnable? = null
 
-        /** 最近一次系统滚动事件时间戳（elapsedRealtime）：滚动校验的「系统级真相」来源 */
-        @Volatile
-        var lastScrollEventAt: Long = 0L
-            private set
+        internal fun showVoiceLevel(level: Float) {
+            if (sessionActive) instance?.islandBar?.showVoiceLevel(level)
+        }
 
-        /** 连续「拖动后无滚动事件」计数：达到 2 次才判定页面真拦截手势（防止 WebView 事件迟到造成误跳页） */
-        @Volatile
-        var gestureNoEventStreak = 0
+        internal fun setBarStatus(text: String?) = instance?.islandBar?.update(text, persistent = true)
+        internal fun warnBar(text: String, persistent: Boolean = false, critical: Boolean = false) =
+            instance?.islandBar?.update(text, persistent, if (critical) CapsuleFeedback.Tone.RED else CapsuleFeedback.Tone.AMBER)
+
+        internal fun assistantMessage(text: String, question: Boolean = false) {
+            if (sessionActive) instance?.islandBar?.assistantMessage(text, question)
+        }
 
         /** 更新顶部横条文字 */
         fun updateBar(text: String) = instance?.doUpdateBar(text)
@@ -173,10 +187,17 @@ open class VoiceControlService : AccessibilityService() {
             return svc.textInsert(content)
         }
 
-        internal fun replaceEditableText(find: String, replacement: String): String? {
+        internal fun deleteCharacters(count: Int): Boolean {
+            val svc = instance ?: return false
+            svc.actionLabelRefresh.cancel()
+            return svc.deleteCharacters(count)
+        }
+
+        internal fun replaceEditableText(find: String, replacement: String,
+                                         correct: (String) -> String = { it }): String? {
             val svc = instance ?: return null
             svc.actionLabelRefresh.cancel()
-            return svc.replaceEditableText(find, replacement)
+            return svc.replaceEditableText(find, replacement, correct)
         }
 
         internal fun moveEditableCursor(characters: Int): Boolean {
@@ -197,11 +218,22 @@ open class VoiceControlService : AccessibilityService() {
             return try { true } finally { runCatching { n.recycle() } }
         }
 
-        internal fun executeRecoveredCursor(action: String): Boolean {
+        internal fun executeFocusedEdit(action: String): Boolean {
             cancelPendingLabelRefresh()
+            val service = instance ?: return false
             return when (action) {
-                "text_cursor_left" -> instance?.moveFocusedCursor(-1) ?: false
-                "text_cursor_right" -> instance?.moveFocusedCursor(1) ?: false
+                "text_cursor_left" -> service.moveFocusedCursor(-1)
+                "text_cursor_right" -> service.moveFocusedCursor(1)
+                "text_delete", "text_clear" -> {
+                    // 补听和随后的显式重复都只能修改此刻有光标的节点，不能退到页面第一个输入框。
+                    val field = service.focusedCursorNode() ?: return false
+                    try {
+                        if (field.isPassword) return false
+                        if (action == "text_delete") service.textDeleteBackward(field) else service.textClear(field)
+                    } finally {
+                        runCatching { field.recycle() }
+                    }
+                }
                 else -> false
             }
         }
@@ -308,7 +340,7 @@ open class VoiceControlService : AccessibilityService() {
             return svc.longPressAt(x, y)
         }
 
-        /** 长按第 number 格中心（v0.57.19 网格长按；点击后清除网格，同点击格语义） */
+        /** 长按第 number 格中心，保留当前网格。 */
         fun longPressGridCell(number: Int): Boolean {
             val svc = instance ?: return false
             return svc.doLongPressGridCell(number)
@@ -318,7 +350,14 @@ open class VoiceControlService : AccessibilityService() {
         fun hideGrid() = instance?.doHideGrid()
 
         /** 网格是否正在显示（供识别层判断：显示中数字优先按网格处理） */
-        fun isGridShowing(): Boolean = instance?.gridStack?.isNotEmpty() == true
+        internal fun gridSnapshot(): VoiceGrid.Page? = instance?.gridPage
+        fun isGridShowing(): Boolean = gridSnapshot() != null
+        internal fun gridAtMinimum() = instance?.let {
+            it.gridOverlayView?.pointOnly == true || it.gridPage?.atLastLevel == true
+        } == true
+
+        internal fun gridCellCount() = gridSnapshot()?.shape?.count ?: VoiceGrid.DEFAULT.count
+        internal fun layoutGrid(request: VoiceGrid.Request) = instance?.doLayoutGrid(request)
 
         /** 动作附加提示（如「已达安全上限」「桌面不支持摇移」）；识别层取走即清空，null=无附加提示 */
         fun consumeActionNote(): String? {
@@ -340,13 +379,19 @@ open class VoiceControlService : AccessibilityService() {
         /** 不重新遍历目标；识别线程读取主线程发布的不可变绘制快照。 */
         internal fun numberReviewSnapshot(): NumberReviewContext.Snapshot? =
             instance?.let { if (it.labelsVisible) it.numberSnapshot else null }
+
+        internal fun adjustSlider(plan: CommandRouting.Decision.AdjustSlider,
+                                  heard: NumberReviewContext.Snapshot?, permit: (Boolean) -> Boolean): SliderResult {
+            val service = instance ?: return SliderResult.DISCONNECTED
+            return runCatching { service.doAdjustSlider(plan, heard, permit) }.getOrDefault(SliderResult.FAILED)
+        }
     }
 
     private var windowManager: WindowManager? = null
-    private var islandBar: IslandBar? = null
+    @Volatile private var islandBar: IslandBar? = null
     private var labelsOverlayView: View? = null
-    private var gridOverlayView: View? = null
-    private val gridStack = mutableListOf<RectF>()  // 网格缩放栈（归一化比例 0~1），末位=当前区域
+    private var gridOverlayView: GridOverlayView? = null
+    @Volatile private var gridPage: VoiceGrid.Page? = null
     @Volatile private var labelsVisible = false
 
     // 「显示编号」快照：屏幕上画着的编号 → 元素屏幕矩形。点击/长按优先按它定位——
@@ -462,7 +507,7 @@ open class VoiceControlService : AccessibilityService() {
     internal fun shortcutGestureFinished() { actionLabelRefresh.onDispatched(true) }
     internal fun shortcutGridPoint(): Pair<Int, Int>? {
         val grid = gridOverlayView ?: return null
-        if (gridStack.isEmpty() || grid.width <= 0 || grid.height <= 0) return null
+        if (gridPage == null || grid.width <= 0 || grid.height <= 0) return null
         return currentTapPoint()?.let { it.first.toInt() to it.second.toInt() }
     }
 
@@ -512,7 +557,24 @@ open class VoiceControlService : AccessibilityService() {
         },
     )
 
+    // 不保存页面内容。普通列表滚动仍在同一页，换窗口或手动点击则废弃旧的补听机会。
+    @Volatile private var motionPage = Any()
+
+    // 同一窗口内切换输入焦点也要丢弃云端旧音频。仅主线程递增，录音线程只读，不读取事件文本。
+    @Volatile private var labFocusVersion = 0L
+    internal val labFocusEpoch: Long get() = labFocusVersion
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED) {
+            labFocusVersion++
+            if (originalDemoEvents == null) return
+        }
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            event?.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+            event?.eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED) motionPage = Any()
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            event?.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
+            event?.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) swipeFallback.reset()
         when (event?.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, AccessibilityEvent.TYPE_WINDOWS_CHANGED -> shortcutController.windowEvent(event)
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> shortcutController.panelContentChanged(event)
@@ -522,9 +584,8 @@ open class VoiceControlService : AccessibilityService() {
                 return
             }
         }
-        // 记录滚动事件时间戳（滚动校验的真相来源），必须在 labelsVisible 早退之前
+        // 录制器仍需要原生滚动事件，不能被编号的显示状态截断。
         if (event?.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-            lastScrollEventAt = SystemClock.elapsedRealtime()
             shortcutController.nativeEvent(event)
         }
         // 跨软件切换检测（v0.57.15）：前台包名变化时追加两次延迟重采——大型 App（抖音）启动时
@@ -555,6 +616,7 @@ open class VoiceControlService : AccessibilityService() {
     private val appSwitchRefreshRunnable = Runnable { doShowLabelsNow() }
 
     override fun onInterrupt() {
+        swipeFallback.reset()
         shortcutController.stop()
     }
 
@@ -563,16 +625,16 @@ open class VoiceControlService : AccessibilityService() {
         RetiredAudioFiles.clean(applicationContext)
         instance = this
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        // 订阅滚动事件：v0.23 起滚动校验依赖 TYPE_VIEW_SCROLLED 事件流（系统级真相），
-        // 服务默认配置未包含该类型，需运行时合并订阅
+        // 录制列表滚动；收到滚动事件即取消当前手势的补救。
         runCatching {
             serviceInfo = serviceInfo.apply {
-                eventTypes = eventTypes or AccessibilityEvent.TYPE_VIEW_SCROLLED
+                eventTypes = eventTypes or AccessibilityEvent.TYPE_VIEW_SCROLLED or
+                    AccessibilityEvent.TYPE_VIEW_FOCUSED
             }
-            Log.i(TAG, "已订阅 TYPE_VIEW_SCROLLED（滚动校验依赖）")
+            Log.i(TAG, "已订阅 TYPE_VIEW_SCROLLED")
         }
         createBar()
-        loadScrollCache() // B 线：加载滚动机制学习缓存
+        swipeFallback.reset()
         // 服务（重）连接时按当前会话状态同步横条：无障碍被系统重启后，
         // 会话还在就恢复显示，会话不在就保持隐藏（绝不凭空挂一条死横条）
         doShowBarOrHide()
@@ -581,17 +643,20 @@ open class VoiceControlService : AccessibilityService() {
 
     /** 按会话状态同步横条可见性（服务连接/重连时调用） */
     private fun doShowBarOrHide() {
-        if (sessionActive) doShowBar() else doHideBar()
+        if (sessionActive) {
+            doShowBar()
+            restoreBar?.run()
+        } else doHideBar()
     }
 
     override fun onDestroy() {
+        swipeFallback.reset()
         shortcutController.stop()
         labelsVisible = false
         actionLabelRefresh.cancel()
         removeBar()
         removeLabelsOverlay()
         removeGridOverlay()
-        gridStack.clear()
         instance = null
         super.onDestroy()
     }
@@ -602,7 +667,9 @@ open class VoiceControlService : AccessibilityService() {
 
     private fun createBar() {
         val wm = windowManager ?: return
-        val island = IslandBar(this)
+        val island = IslandBar(this) {
+            if (sessionActive) restoreBar?.run()
+        }
         val params = island.windowParams(statusBarHeight())
         // 可见性只跟随会话状态，不跟随无障碍服务：
         // 无障碍服务是常开的（几天不掉线），若默认显示就会变成永久挂在桌面上的死横条
@@ -615,7 +682,10 @@ open class VoiceControlService : AccessibilityService() {
     }
 
     private fun removeBar() {
-        islandBar?.let { runCatching { windowManager?.removeView(it.root) } }
+        islandBar?.let {
+            it.dispose()
+            runCatching { windowManager?.removeView(it.root) }
+        }
         islandBar = null
     }
 
@@ -631,6 +701,7 @@ open class VoiceControlService : AccessibilityService() {
     }
 
     private fun doHideBar() {
+        swipeFallback.reset()
         islandBar?.hide()
         islandBar?.setKeepScreenOn(false)  // 会话结束立即摘标志：恢复正常息屏，后台绝无残留
     }
@@ -786,7 +857,7 @@ open class VoiceControlService : AccessibilityService() {
         val cap = max * VOLUME_CAP_PERCENT / 100
         val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
         return if (cur >= cap) {
-            actionNote = "⚠️ 已达安全音量上限（${VOLUME_CAP_PERCENT}%），不再增大"
+            actionNote = FeedbackText.VOLUME_PROTECTION
             Log.i(TAG, "VOLUME_UP 到顶：$cur/$max（安全上限 $cap 格）")
             // 已到顶也弹系统面板：让用户亲眼看见滑条顶在上限位置（与手按音量键一致）
             am.setStreamVolume(AudioManager.STREAM_MUSIC, cur, AudioManager.FLAG_SHOW_UI)
@@ -806,7 +877,7 @@ open class VoiceControlService : AccessibilityService() {
         val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
         return if (cur <= 0) {
-            actionNote = "⚠️ 已是最低音量"
+            actionNote = "音量已达下限"
             Log.i(TAG, "VOLUME_DOWN 到底：0/$max")
             am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, AudioManager.FLAG_SHOW_UI)
             true
@@ -983,6 +1054,150 @@ open class VoiceControlService : AccessibilityService() {
         n.isEditable,n.isVisibleToUser,n.isFocused,n.isEnabled,n.text?.length ?: 0,
         n.textSelectionStart,n.textSelectionEnd)
 
+    // 只读当前窗口和输入焦点，不扫描控件树，不尝试聚焦。每句开始及发包前复核。
+    internal fun labSpeechAllowed(): Boolean = runCatching {
+        if (instance !== this) return false
+        val root = (if (Build.VERSION.SDK_INT >= 33) getRootInActiveWindow(0) else rootInActiveWindow)
+            ?: return false
+        var focus: AccessibilityNodeInfo? = null
+        try {
+            val owner = root.packageName?.toString() ?: return false
+            if (root.windowId < 0 || !root.isVisibleToUser || root.labPrivateField()) return false
+            focus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (focus != null && (focus.windowId != root.windowId || focus.packageName?.toString() != owner ||
+                    !focus.isVisibleToUser || !focus.isFocused || focus.labPrivateField())) return false
+            // 自绘输入框可能只向输入法暴露密码类型。看不清正在输入哪个框时使用本机。
+            if (Build.VERSION.SDK_INT >= 33) {
+                val ime = inputMethod?.takeIf { it.currentInputStarted }?.currentInputEditorInfo
+                if (ime != null && ime.packageName == owner && ime.inputType != 0 &&
+                    (!KeyboardDictation.canWrite(ime.inputType) || LabFocus.sensitiveHint(ime.hintText) ||
+                        LabFocus.sensitiveHint(ime.fieldName))) return false
+            }
+            (focus?.isEditable == true || windows.none { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }) &&
+                instance === this
+        } finally {
+            if (focus !== root) focus?.recycle()
+            root.recycle()
+        }
+    }.getOrDefault(false)
+
+    // 小助手只看当前编辑器的属性，不根据所属应用、桌面图标或普通容器拦截。
+    internal fun labChatInput(): LabChatInput = runCatching {
+        if (instance !== this) return LabChatInput.WINDOW
+        val visibleWindows = windows
+        val root = rootInActiveWindow ?: visibleWindows.singleOrNull {
+            it.isActive && it.isFocused && it.type == AccessibilityWindowInfo.TYPE_APPLICATION
+        }?.root ?: return LabChatInput.WINDOW
+        var focus: AccessibilityNodeInfo? = null
+        try {
+            val owner = root.packageName?.toString() ?: return LabChatInput.WINDOW
+            if (root.windowId < 0 || !root.isVisibleToUser || owner.isBlank()) return LabChatInput.WINDOW
+            if (root.privateEditor() || root.isEditable && root.sensitiveLabEditor()) return LabChatInput.PRIVATE
+            focus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            val editor = focus != null && (focus.isEditable || focus.inputType != 0)
+            val sensitive = focus != null && (focus.privateEditor() || editor && focus.sensitiveLabEditor())
+            val keyboard = visibleWindows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            val ime = if (Build.VERSION.SDK_INT >= 33) {
+                inputMethod?.takeIf { it.currentInputStarted }?.currentInputEditorInfo
+                    ?.takeIf { it.packageName == owner || keyboard || editor }
+            } else null
+            val type = ime?.inputType ?: 0
+            val protectedIme = ime != null && (type != 0 || editor || keyboard) &&
+                (LabFocus.sensitiveHint(ime.hintText) || LabFocus.sensitiveHint(ime.fieldName))
+            val reliable = instance === this && (type == 0 || ime?.packageName == owner) &&
+                (!root.isEditable || editor) && (focus == null ||
+                    focus.windowId == root.windowId && focus.packageName?.toString() == owner &&
+                    (!editor || focus.isFocused && focus.isVisibleToUser))
+            LabChatInput.decide(sensitive,editor,keyboard,type,protectedIme,reliable)
+        } finally {
+            if (focus !== root) focus?.recycle()
+            root.recycle()
+        }
+    }.getOrDefault(LabChatInput.UNAVAILABLE)
+
+    private fun AccessibilityNodeInfo.sensitiveLabEditor(): Boolean {
+        if (privateEditor() || Build.VERSION.SDK_INT >= 34 && isAccessibilityDataSensitive) return true
+        if (!isEditable && inputType == 0) return false
+        return LabFocus.sensitiveHint(viewIdResourceName?.substringAfterLast('/')) ||
+            LabFocus.sensitiveHint(contentDescription) ||
+            Build.VERSION.SDK_INT >= 26 && LabFocus.sensitiveHint(hintText)
+    }
+
+    // 云端收音和写入仍使用原来的额外判断。
+    private fun AccessibilityNodeInfo.labPrivateField(): Boolean {
+        if (sensitiveLabEditor()) return true
+        if (!isEditable && inputType == 0) return false
+        val owner = packageName?.toString().orEmpty()
+        return owner == this@VoiceControlService.packageName || !LabNavigatorRules.allowedPackage(owner)
+    }
+
+    /** 云端听写的焦点只在本机核验，绝不把已有输入内容传给服务商。 */
+    internal class LabEditor(private val node: AccessibilityNodeInfo) {
+        private val focus = LabFocus(node,node.windowId,node.packageName.toString(),node.editorValue(),
+            node.textSelectionStart,node.textSelectionEnd)
+        private var closed = false
+        @Synchronized fun matches(other: AccessibilityNodeInfo) = !closed &&
+            focus.matches(other,other.windowId,other.packageName.toString(),other.editorValue(),
+                other.textSelectionStart,other.textSelectionEnd)
+        @Synchronized fun close() {
+            if (closed) return
+            closed = true
+            runCatching { node.recycle() }
+        }
+    }
+
+    private fun labInputNode(): AccessibilityNodeInfo? = runCatching {
+        if (instance !== this) return null
+        val node = focusedEditableNode() ?: return null
+        var keep = false
+        try {
+            if (node.windowId < 0 || node.labPrivateField()) return null
+            val length = node.editorValue().length
+            keep = node.textSelectionStart in 0..length &&
+                node.textSelectionEnd in node.textSelectionStart..length
+            node.takeIf { keep }
+        } finally {
+            if (!keep) node.recycle()
+        }
+    }.getOrNull()
+
+    internal fun labEditor(): LabEditor? = labInputNode()?.let(::LabEditor)
+
+    internal fun labStillFocused(editor: LabEditor): Boolean {
+        val node = labInputNode() ?: return false
+        return try { editor.matches(node) } finally { node.recycle() }
+    }
+
+    internal fun labInsert(editor: LabEditor, content: String): Boolean {
+        val node = labInputNode() ?: return false
+        return try {
+            if (!editor.matches(node) || content.isBlank()) return false
+            val old = node.editorValue()
+            val start = node.textSelectionStart
+            editTextSet(node, old.replaceRange(start,node.textSelectionEnd,content), start + content.length)
+        } finally { node.recycle() }
+    }
+
+    /** 只把用户刚刚指定的动作交给当前密码框。应用不读取剪贴板，不取回填写结果。 */
+    internal fun localPasswordAction(action: LabConversation.Password, epoch: Long?): String {
+        val changed = "请先选中密码框"
+        if (epoch == null || epoch != labFocusEpoch || instance !== this) return changed
+        val field = focusedEditableNode() ?: return changed
+        return try {
+            if (!field.privateEditor() || !field.refresh() || !field.isFocused || !field.isVisibleToUser ||
+                !field.isEnabled || !field.privateEditor() || epoch != labFocusEpoch) return changed
+            when (action) {
+                LabConversation.Password.KEYBOARD -> {
+                    field.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    "请使用键盘、密码管理器或说「粘贴密码」"
+                }
+                LabConversation.Password.PASTE ->
+                    if (field.performAction(AccessibilityNodeInfo.ACTION_PASTE)) "已请求本机粘贴"
+                    else "此密码框不支持粘贴\n请使用键盘输入"
+            }
+        } finally { field.recycle() }
+    }
+
     private fun focusedEditableNode(): AccessibilityNodeInfo? {
         val root = rootInActiveWindow ?: return null
         var focus: AccessibilityNodeInfo? = null
@@ -1012,13 +1227,13 @@ open class VoiceControlService : AccessibilityService() {
         actionNote = null
         if (characters == 0 || characters !in -CommandRouting.MAX_CURSOR_STEPS..CommandRouting.MAX_CURSOR_STEPS)
             return false
-        val node = focusedEditableNode() ?: run { actionNote = "未找到已聚焦的输入框"; return false }
+        val node = focusedEditableNode() ?: run { actionNote = FeedbackText.SELECT_EDITOR; return false }
         return try {
             val text = node.text?.toString().orEmpty()
             val start = node.textSelectionStart
             val end = node.textSelectionEnd
             if (start !in 0..text.length || end !in 0..text.length) {
-                actionNote = "输入框没有提供光标位置"
+                actionNote = "无法读取光标位置"
                 return false
             }
             val backward = characters < 0
@@ -1042,11 +1257,11 @@ open class VoiceControlService : AccessibilityService() {
                     text.length -> "光标已到末尾"
                     else -> "光标已${if (backward) "前" else "后"}移 $steps 个字"
                 }
-            } else "当前输入框无法移动光标"
+            } else "光标无法移动"
             ok
         } catch (error: Exception) {
             Log.w(TAG, "移动光标失败", error)
-            actionNote = "当前输入框无法移动光标"
+            actionNote = "光标无法移动"
             false
         } finally {
             runCatching { node.recycle() }
@@ -1055,11 +1270,11 @@ open class VoiceControlService : AccessibilityService() {
 
     /** 派发前再次检查同一套焦点条件；不 SET_TEXT、不 ACTION_FOCUS、不重试。 */
     private fun moveFocusedCursor(direction: Int): Boolean {
-        val n = focusedCursorNode() ?: run { actionNote="未找到已聚焦的输入框"; return false }
+        val n = focusedCursorNode() ?: run { actionNote=FeedbackText.SELECT_EDITOR; return false }
         return try {
             val f = cursorFacts(n)
             val target = CursorExecutionGuard.next(f,direction) ?: run {
-                actionNote="光标已在边界或位置不可用"
+                actionNote="光标无法移动"
                 return false
             }
             val args = android.os.Bundle().apply {
@@ -1067,36 +1282,70 @@ open class VoiceControlService : AccessibilityService() {
                 putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT,target)
             }
             val ok = n.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION,args)
-            actionNote = if (ok) null else "光标移动未派发"
+            actionNote = if (ok) null else "光标移动失败"
             Log.i(TAG,"RECOVERED_CURSOR ${f.start}->$target/${f.length} ok=$ok")
             ok
         } catch (error: Exception) {
             Log.w(TAG,"声音光标执行失败",error)
-            actionNote="光标移动未派发"
+            actionNote="光标移动失败"
             false
         } finally {
             runCatching { n.recycle() }
         }
     }
 
+    // 不循环模拟退格。第二次读取失焦或文字、选区变化时取消整次修改。
+    private fun deleteCharacters(count: Int): Boolean {
+        actionNote = null
+        val node = focusedCursorNode() ?: run { actionNote = "请先确定光标位置"; return false }
+        return try {
+            if (node.isPassword || Build.VERSION.SDK_INT >= 26 && node.isShowingHintText) {
+                actionNote = "当前输入框不支持删除"
+                return false
+            }
+            val text = node.text?.toString().orEmpty()
+            val cursor = node.textSelectionStart
+            val start = CursorExecutionGuard.deletionStart(text, cursor, count)
+            if (start == null) {
+                actionNote = "光标前不足 $count 字"
+                return false
+            }
+            if (!node.refresh() || node.isPassword || !CursorExecutionGuard.usable(cursorFacts(node)) ||
+                node.textSelectionStart != cursor || node.text?.toString() != text ||
+                Build.VERSION.SDK_INT >= 26 && node.isShowingHintText) {
+                actionNote = FeedbackText.EDITOR_CHANGED
+                return false
+            }
+            editTextSet(node, text.removeRange(start, cursor), start).also {
+                if (!it) actionNote = "文字删除失败"
+            }
+        } catch (_: Exception) {
+            actionNote = "文字删除失败"
+            false
+        } finally {
+            runCatching { node.recycle() }
+        }
+    }
+
     /** 删除光标前一个字符（无光标信息视为末尾）；空文本提示 */
-    private fun textDeleteBackward(): Boolean {
-        val n = editableNodeOrNull()
+    private fun textDeleteBackward(n: AccessibilityNodeInfo? = editableNodeOrNull()): Boolean {
         if (n == null) { actionNote = "未找到输入框"; return false }
         val text = n.text?.toString() ?: ""
         if (text.isEmpty()) { actionNote = "输入框为空"; return false }
         val cur = editCursorOf(n).coerceIn(0, text.length)
-        val delPos = (cur - 1).coerceAtLeast(0)
-        val newText = text.removeRange(delPos, cur.coerceAtLeast(delPos + 1))
+        val delPos = CursorExecutionGuard.previousCharacter(text, cur) ?: run {
+            actionNote = "光标已在开头"
+            return false
+        }
+        val newText = text.removeRange(delPos, cur)
         val ok = editTextSet(n, newText, delPos)
         actionNote = null
-        Log.i(TAG, "TEXT_DELETE 光标=$cur 余[$newText] ok=$ok")
+        Log.i(TAG, "TEXT_DELETE ok=$ok")
         return ok
     }
 
     /** 清空输入框 */
-    private fun textClear(): Boolean {
-        val n = editableNodeOrNull()
+    private fun textClear(n: AccessibilityNodeInfo? = editableNodeOrNull()): Boolean {
         if (n == null) { actionNote = "未找到输入框"; return false }
         val ok = editTextSet(n, "", 0)
         actionNote = null
@@ -1153,41 +1402,41 @@ open class VoiceControlService : AccessibilityService() {
     }
 
     /** 用同一输入框的快照确定替换位置，再写回这个输入框。 */
-    private fun replaceEditableText(find: String, replacement: String): String? {
+    private fun replaceEditableText(find: String, replacement: String, correct: (String) -> String): String? {
         actionNote = null
         val focused = focusedEditableNode()
         val node = focused ?: editableNodeOrNull() ?: run { actionNote = "未找到输入框"; return null }
         return try {
             if (!node.isVisibleToUser || !node.isEnabled || node.isPassword) {
-                actionNote = "当前输入框无法替换文字"
+                actionNote = "当前输入框不支持替换"
                 return null
             }
             val text = node.text?.toString().orEmpty()
             if (Build.VERSION.SDK_INT >= 26 && node.isShowingHintText) {
-                actionNote = "输入框中没有要改的文字"
+                actionNote = FeedbackText.SOURCE_NOT_FOUND
                 return null
             }
             val cursor = node.textSelectionEnd.takeIf { focused != null && it in 0..text.length }
-            when (val result = TextReplacement.resolve(text, find, replacement, cursor)) {
+            when (val result = TextReplacement.resolve(text, find, replacement, cursor, correct)) {
                 is TextReplacement.Result.Change -> {
-                    if (!node.refresh() || !node.isVisibleToUser || !node.isEnabled || !node.isEditable ||
+                    if (!node.refresh() || node.isPassword || !node.isVisibleToUser || !node.isEnabled || !node.isEditable ||
                         (focused != null && !node.isFocused) ||
                         (cursor != null && node.textSelectionEnd != cursor) ||
                         node.text?.toString().orEmpty() != text) {
-                        actionNote = "输入框已变化，请再说一次"
+                        actionNote = FeedbackText.EDITOR_CHANGED
                         return null
                     }
                     val edited = text.replaceRange(result.range, result.replacement)
                     if (editTextSet(node, edited, result.range.first + result.replacement.length)) result.replacement
-                    else { actionNote = "当前输入框无法替换文字"; null }
+                    else { actionNote = "文字替换失败"; null }
                 }
-                TextReplacement.Result.Missing -> { actionNote = "输入框中没有要改的文字"; null }
-                TextReplacement.Result.Ambiguous -> { actionNote = "有多处相同文字，可以先把光标移近"; null }
-                TextReplacement.Result.UnclearCharacter -> { actionNote = "没能确定要改哪个字"; null }
+                TextReplacement.Result.Missing -> { actionNote = FeedbackText.SOURCE_NOT_FOUND; null }
+                TextReplacement.Result.Ambiguous -> { actionNote = "找到多处原文\n请将光标移至目标位置"; null }
+                TextReplacement.Result.UnclearCharacter -> { actionNote = "请用组词指定要修改的字"; null }
             }
         } catch (error: Exception) {
             Log.w(TAG, "替换文字失败", error)
-            actionNote = "当前输入框无法替换文字"
+            actionNote = "文字替换失败"
             null
         } finally {
             runCatching { node.recycle() }
@@ -1201,23 +1450,12 @@ open class VoiceControlService : AccessibilityService() {
         actionLabelRefresh.runCommand(action) { performActionNow(action) }
 
     private fun performActionNow(action: String): Boolean {
+        swipeFallback.reset()
         return when (action) {
-            "swipe_up" -> {
-                startGestureStreak(swipeSegment(0f, -1f), SWIPE_GESTURE_MS)
-                scrollSmart(vertical = true, forward = true)
-            }
-            "swipe_down" -> {
-                startGestureStreak(swipeSegment(0f, 1f), SWIPE_GESTURE_MS)
-                scrollSmart(vertical = true, forward = false)
-            }
-            "swipe_left" -> {
-                startGestureStreak(swipeSegment(-1f, 0f), SWIPE_GESTURE_MS)
-                scrollSmart(vertical = false, forward = true)
-            }
-            "swipe_right" -> {
-                startGestureStreak(swipeSegment(1f, 0f), SWIPE_GESTURE_MS)
-                scrollSmart(vertical = false, forward = false)
-            }
+            "swipe_up" -> scrollSmart(vertical = true, forward = true)
+            "swipe_down" -> scrollSmart(vertical = true, forward = false)
+            "swipe_left" -> scrollSmart(vertical = false, forward = true)
+            "swipe_right" -> scrollSmart(vertical = false, forward = false)
             "nudge_up" -> nudgeCommand(vertical = true, forward = true)
             "nudge_down" -> nudgeCommand(vertical = true, forward = false)
             "nudge_left" -> nudgeCommand(vertical = false, forward = true)
@@ -1241,7 +1479,7 @@ open class VoiceControlService : AccessibilityService() {
             "take_screenshot" -> if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
                 runCatching { performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT) }.getOrDefault(false)
             } else {
-                actionNote = "需要安卓 9 及以上才支持语音截屏"
+                actionNote = "截屏需安卓 9 以上"
                 false
             }
             // 媒体控制（v0.55.0）：走系统媒体会话键（等价耳机线控），任何播放器通用——
@@ -1273,11 +1511,7 @@ open class VoiceControlService : AccessibilityService() {
                 doHideLabels()
                 true
             }
-            "show_grid" -> {
-                doHideLabels() // 互斥：网格与编号不可同时显示（同上）
-                doShowGrid()
-                true
-            }
+            "show_grid" -> doShowGrid()
             "hide_grid" -> {
                 doHideGrid()
                 true
@@ -1289,14 +1523,13 @@ open class VoiceControlService : AccessibilityService() {
             }
             "tap" -> {
                 // 网格模式下点击当前网格中心；否则点击屏幕中心
-                if (gridStack.isNotEmpty()) {
+                if (gridPage != null) {
                     tapHitGridCenter = true   // v0.57.21：同步信号，供识别层把「轻点」记成点位动作
                     doTapGridCenter()
                 } else {
                     val dm = resources.displayMetrics
                     tapAt(dm.widthPixels / 2f, dm.heightPixels / 2f)
                 }
-                true
             }
             "double_tap" -> {
                 doDoubleTap()
@@ -1306,32 +1539,12 @@ open class VoiceControlService : AccessibilityService() {
                 doLongPress()
                 true
             }
-            "grid_back" -> {
-                doGridBack()
-                true
-            }
+            "grid_back" -> doGridBack()
             else -> {
                 Log.w(TAG, "未知动作：$action")
                 false
             }
         }
-    }
-
-    /**
-     * 从屏幕中心附近向指定方向滑动。
-     * @param dx 水平方向系数：-1 左、0 不动、1 右
-     * @param dy 垂直方向系数：-1 上、0 不动、1 下
-     */
-    /**
-     * 滑动手势的几何定义：起点/终点。这是全 App 唯一的滑动几何来源——
-     * 手势层（dispatchGesture）与视觉层（流光胶囊）共用同一份数据，保证「光在哪手指就在哪」。
-     * 距离=短边 40%、中心对称、时长 SWIPE_GESTURE_MS，均为既定设计，本次未改动。
-     */
-    private data class SwipeSegment(
-        val startX: Float, val startY: Float, val endX: Float, val endY: Float,
-    ) {
-        val dist: Float =
-            kotlin.math.sqrt((endX - startX) * (endX - startX) + (endY - startY) * (endY - startY))
     }
 
     /** 由方向系数生成滑动段（dx/dy ∈ {-1,0,1}） */
@@ -1351,22 +1564,23 @@ open class VoiceControlService : AccessibilityService() {
      * WebView 均拖不动），单笔划才是验证过可靠的机制，故废弃多段方案。
      * 丝滑感来自：拖动本身连续无级 + 抬指时的惯性（flick 快扫带惯性滑行，慢拖精准停）。
      */
-    private fun smoothDrag(seg: SwipeSegment, durationMs: Long): Boolean {
+    private fun smoothDrag(seg: SwipeSegment, durationMs: Long, done: ((Boolean) -> Unit)? = null): Boolean {
         val path = Path().apply {
             moveTo(seg.startX, seg.startY)
             lineTo(seg.endX, seg.endY)
         }
         val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        val dispatched = dispatchScreenGesture(gesture)
+        val callback = done?.let { finish ->
+            object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription) = finish(true)
+                override fun onCancelled(gestureDescription: GestureDescription) = finish(false)
+            }
+        }
+        val dispatched = dispatchScreenGesture(gesture, callback)
         Log.i(TAG, "平滑拖动 dispatched=$dispatched dur=${durationMs}ms dist=${seg.dist.toInt()}px")
         return dispatched
     }
-
-    /** 「滑动」= 轻扫带惯性。quick=true 用于桌面/系统页：280ms 短扫，
-     *  压在长按阈值之下——380ms 拖动实测会误触发 MIUI 桌面编辑模式（2026-09-10 截图实证） */
-    private fun swipe(dx: Float, dy: Float, quick: Boolean = false): Boolean =
-        smoothDrag(swipeSegment(dx, dy), if (quick) SYSTEM_SWIPE_MS else SWIPE_GESTURE_MS)
 
     /** 摇移的几何：短边 16%、中心对称——慢拖一小段，精准可控，与「滑动」尺度明确区分 */
     private fun nudgeSegment(dx: Float, dy: Float): SwipeSegment {
@@ -1399,201 +1613,125 @@ open class VoiceControlService : AccessibilityService() {
         }
     }
 
-    /** 判断节点方向是否匹配本次滚动方向（横向容器优先用类名，其余用高宽比兜底） */
-    private fun matchOrientation(n: AccessibilityNodeInfo, vertical: Boolean): Boolean {
-        val cls = n.className?.toString() ?: ""
-        val knownHorizontal = cls.contains("HorizontalScrollView") || cls.contains("ViewPager")
-        if (knownHorizontal) return !vertical
-        val r = Rect(); n.getBoundsInScreen(r)
-        val looksVertical = r.height() > r.width()
-        return looksVertical == vertical
-    }
+    private val swipeFallback = SwipeFallback(
+        clock = SystemClock::elapsedRealtime,
+        post = { task, delay -> mainHandler.postDelayed(task, delay) },
+        remove = { task -> mainHandler.removeCallbacks(task) }
+    )
 
-    /** 对「正确方向」的可滚动节点执行无障碍标准滚动动作；成功返回 true（节点统一释放） */
-    private fun performScrollAction(vertical: Boolean, forward: Boolean): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-                     else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-        val all = mutableListOf<AccessibilityNodeInfo>()
-        runCatching { collectAllNodes(root, all) }
-        // v0.57.22 面积门槛（抖音实锤：标准滚动选中顶部 tab 的 HorizontalScrollView——
-        // 「关注/经验/热点」被滚而视频内容不翻页）：面积 < 屏幕 1/4 的可滚动容器跳过
-        // （tab 栏 ≈4%，内容列表/翻页容器均 >50%）；全部被过滤则标准滚动返回 false，
-        // 由 scrollSmart 回退手势（翻页类容器 ViewPager2 对标准滚动本就不响应）
-        val dm = resources.displayMetrics
-        val screenArea = dm.widthPixels.toLong() * dm.heightPixels
-        // 派发标准滚动（滚动校验由 standardScroll 的滚动事件监听完成）
-        var ok = false
-        try {
-            // 反向遍历 = 深层优先，先滚动真正的内容列表（避免被外层空壳容器抢先）
-            for (n in all.asReversed()) {
-                if (!n.isScrollable) continue
-                if (!matchOrientation(n, vertical)) continue
-                val r = Rect()
-                runCatching { n.getBoundsInScreen(r) }
-                val area = r.width().toLong() * r.height()
-                if (screenArea > 0 && area * 4 < screenArea) {
-                    Log.i(TAG, "跳过小面积滚动容器 ${r.width()}x${r.height()} ${n.className}")
-                    continue
-                }
-                if (runCatching { n.performAction(action) }.getOrDefault(false)) {
-                    Log.i(TAG, "标准滚动成功(${if (vertical) "纵" else "横"}): ${n.className}")
-                    actionLabelRefresh.onDispatched(true)
-                    ok = true
-                    break
-                }
-            }
-        } finally {
-            // 释放遍历得到的全部节点，避免长期运行累积占用
-            all.forEach { runCatching { it.recycle() } }
-        }
-        return ok
-    }
+    private data class SwipePlan(val segment: SwipeSegment, val target: SwipeFallback.Live?)
 
-    /**
-     * 智能滚动（v0.22 重构：手势优先）：
-     *
-     * 第一性原理：标准无障碍滚动 = 翻页键，一次跳一屏，天生「一格一格」不丝滑；
-     * 真实拖动手势 = 内容跟手的连续滚动，才是信息流的正确姿势。
-     * 因此默认手势优先（三段变速平滑拖动），仅当手势被页面拦截（假成功家族：闲鱼吸顶栏等）
-     * 才回退标准滚动兜底，并学习记忆该页面的有效机制，下次直达。
-     *
-     * 假成功校验不变：判断标准永远是「页面可见结果」（前后指纹对比），不是 API 返回值。
-     */
+    private fun canCheckSwipe(): Boolean = sessionActive && instance === this &&
+        !shortcutController.inPrecision && !shortcutController.playing &&
+        getSystemService(android.os.PowerManager::class.java)?.isInteractive == true &&
+        getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == false
+
+    /** 没有可验证列表的页面（包括短剧）始终只发一次手势。复查时重新定位窗口和列表。 */
     private fun scrollSmart(vertical: Boolean, forward: Boolean): Boolean {
-        // 最近任务页（系统窗口）："上滑"是抛卡片清后台，不是滚动；直接手势（HyperOS 实测结论，保留）
+        val (dx, dy) = dirOf(vertical, forward)
         val root = rootInActiveWindow
         val pkg = root?.packageName?.toString()
+        // 桌面短扫，防止长按进入编辑。最近任务只用手势，不发列表动作。
         if (root == null || pkg == null || pkg == "com.android.systemui" || pkg == "android" || pkg == "com.miui.home") {
-            Log.i(TAG, "系统页面($pkg)，跳过标准滚动，直接手势")
-            val (dx0, dy0) = dirOf(vertical, forward)
-            return swipe(dx0, dy0, quick = true)
+            val segment = swipeSegment(dx, dy)
+            startGestureStreak(segment, SYSTEM_SWIPE_MS)
+            return smoothDrag(segment, SYSTEM_SWIPE_MS)
         }
+        val plan = swipePlan(root, pkg, vertical, forward, refresh = false) ?: return false
+        val segment = plan.segment
+        val recording = shortcutController.recording
+        startGestureStreak(segment, SWIPE_GESTURE_MS)
+        return swipeFallback.dispatch(plan.target?.position, SWIPE_GESTURE_MS, inspect = {
+            runCatching {
+                val current = rootInActiveWindow
+                if (current == null || current.packageName?.toString() != pkg ||
+                    recording != shortcutController.recording) null
+                else swipePlan(current, pkg, vertical, forward, refresh = true)
+                    ?.takeIf { it.segment == segment }?.target
+            }.getOrNull()
+        }) { done -> smoothDrag(segment, SWIPE_GESTURE_MS, done) }
+    }
 
-        val windowList = readInteractiveWindows()
-        val active = windowList.firstOrNull { it.id == root.windowId }
-        val front = windowList.filter { active != null && it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
-            it.layer > active.layer && it.root?.packageName == root.packageName }.maxByOrNull { it.layer }
+    private fun swipePlan(root: AccessibilityNodeInfo, pkg: String, vertical: Boolean, forward: Boolean,
+                          refresh: Boolean): SwipePlan? {
+        val windows = readInteractiveWindows()
+        val active = windows.firstOrNull { it.id == root.windowId }
         val frame = realScreenRect()
-        val targetWindow = front ?: active
-        val bounds = targetWindow?.let { Rect().also(it::getBoundsInScreen) }?.let(::RectF)
-        if (bounds != null && !bounds.intersect(frame)) return false
-        val viewport = bounds ?: frame
-        val scope = front?.root ?: if (front == null) root else return false
-        val panel = if (vertical) scrollPanel(scope, viewport) else null
-        val area = panel ?: viewport.takeIf { front != null || it.width() < frame.width() * .95f ||
-            it.height() < frame.height() * .85f }
-        if (area != null) {
-            val (dx, dy) = dirOf(vertical, forward)
-            val distance = minOf((if (vertical) area.height() else area.width()) * .5f,
-                minOf(frame.width(), frame.height()) * .4f)
-            if (distance < android.view.ViewConfiguration.get(this).scaledTouchSlop * 2) return false
-            val x = area.centerX()
-            val y = area.centerY()
-            return smoothDrag(SwipeSegment(x - dx * distance / 2, y - dy * distance / 2,
-                x + dx * distance / 2, y + dy * distance / 2), SWIPE_GESTURE_MS)
-        }
-
-        // 已学习页面：按记忆的机制直达（缓存值沿用旧语义：true=标准滚动有效，false=手势有效）
-        val cacheKey = scrollCacheKey(vertical)
-        when (cacheKey?.let { scrollMechCache[it] }) {
-            true -> {
-                Log.i(TAG, "缓存命中：标准滚动（$cacheKey）")
-                if (standardScroll(vertical, forward)) return true
-                Log.w(TAG, "已缓存标准滚动失效（页面可能改版），回退手势")
-                return dispatchGestureScroll(vertical, forward, learn = false)
-            }
-            false -> {
-                Log.i(TAG, "缓存命中：手势（$cacheKey）")
-                return dispatchGestureScroll(vertical, forward, learn = true)
-            }
-            else -> { /* 未知页面：手势优先，异步学习（见 dispatchGestureScroll） */ }
-        }
-        return dispatchGestureScroll(vertical, forward, learn = true)
-    }
-
-    private fun scrollPanel(root: AccessibilityNodeInfo, viewport: RectF): RectF? {
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        val regions = mutableListOf<NumberBadgeLayout.Bounds>()
         fun RectF.box() = NumberBadgeLayout.Bounds(left, top, right, bottom)
-        queue.add(root)
-        var budget = MAX_POPUP_TREE_VISITS
-        while (queue.isNotEmpty()) {
-            val node = queue.removeFirst()
-            val type = node.className?.toString().orEmpty()
-            if (Build.VERSION.SDK_INT >= 28 && node.isVisibleToUser && !node.paneTitle.isNullOrBlank()) {
-                val pane = RectF(Rect().also(node::getBoundsInScreen))
-                if (pane.intersect(viewport)) regions.add(pane.box())
-            }
-            val list = node.isScrollable || type.endsWith("RecyclerView") || type.endsWith("ListView")
-            if (node.isVisibleToUser && list && !type.contains("HorizontalScrollView")) {
-                val rect = RectF(Rect().also(node::getBoundsInScreen))
-                if (rect.intersect(viewport) && (rect.height() >= rect.width() ||
-                    node.actionList.any { it == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN ||
-                        it == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP })) regions.add(rect.box())
-                // 列表条目数量可能很大；前后并列的列表在不同分支，无需扫描每条正文。
-                continue
-            }
-            for (index in 0 until node.childCount) {
-                if (--budget < 0) break
-                node.getChild(index)?.let(queue::addLast)
-            }
-        }
-        return ScrollPanel.interior(viewport.box(), regions)?.let { RectF(it.left, it.top, it.right, it.bottom) }
-    }
-
-    /**
-     * 派发平滑拖动；返回「已派发」（同步），验证与学习**异步**进行。
-     *
-     * 为什么验证必须异步：整个命令链跑在主线程，滚动事件的回调也排在主线程队列——
-     * 如果当场 sleep 后检查，队列里的事件永远还没派发，必然误判「没滚」（v0.22/0.23 的一格一格根源）。
-     * 改为 postDelayed 到队列排空后再读事件时间戳，命令本身零等待。
-     */
-    private fun dispatchGestureScroll(vertical: Boolean, forward: Boolean, learn: Boolean): Boolean {
         val (dx, dy) = dirOf(vertical, forward)
-        val t0 = SystemClock.elapsedRealtime()
-        val dispatched = smoothDrag(swipeSegment(dx, dy), SWIPE_GESTURE_MS)
-        if (!dispatched) return false
-        mainHandler.postDelayed({
-            val gotEvent = lastScrollEventAt > t0
-            if (gotEvent) {
-                gestureNoEventStreak = 0
-                Log.i(TAG, "手势滚动已确证（滚动事件）")
-                if (learn) learnScrollMech(vertical, standardWorked = false)
-            } else {
-                gestureNoEventStreak++
-                Log.i(TAG, "拖动后未收到滚动事件（streak=$gestureNoEventStreak）")
-                if (gestureNoEventStreak >= 2 && learn) {
-                    // 连续两次无事件：该页面真拦截手势，记住下次直接标准滚动（跳变但有效）
-                    learnScrollMech(vertical, standardWorked = true)
-                    Log.w(TAG, "页面判定拦截手势：已记为标准滚动优先")
-                }
+        fun path(area: RectF?) = if (area == null) swipeSegment(dx, dy) else
+            SwipeSegment.inArea(frame.box(), area.box(), dx, dy,
+                android.view.ViewConfiguration.get(this).scaledTouchSlop * 2)
+        val behindSideWindow = vertical && active != null && !Rect().also(active::getBoundsInScreen)
+            .let { frame.centerX() in it.left.toFloat()..it.right.toFloat() }
+        val layers = if (active == null) emptyList() else windows.mapNotNull { candidate ->
+            if (candidate.id != active.id) {
+                if (candidate.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
+                    (candidate.layer <= active.layer && !behindSideWindow) ||
+                    candidate.root?.packageName != root.packageName) return@mapNotNull null
             }
-        }, SWIPE_GESTURE_MS + 300L)
-        return dispatched
-    }
+            val rect = RectF(Rect().also(candidate::getBoundsInScreen))
+            if (!rect.intersect(frame)) return@mapNotNull null
+            ScrollPanel.Window(candidate.id, candidate.layer, candidate.isFocused, rect.box())
+        }
+        val selected = ScrollPanel.swipeWindow(root.windowId, layers, vertical, frame.box())
+        val keyboards = if (!vertical) emptyList() else windows.mapNotNull { candidate ->
+            if (candidate.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
+                selected != null && candidate.layer <= selected.layer) return@mapNotNull null
+            RectF(Rect().also(candidate::getBoundsInScreen)).box()
+        }
+        if (vertical && selected == null && layers.any { it.id == root.windowId }) {
+            // 只有边缘细条可读。仍向可见屏幕中间发一次手势，不猜测背景列表。
+            val middle = RectF(frame)
+            middle.bottom = ScrollPanel.visibleBottom(frame.box(), keyboards)
+            return SwipePlan(path(middle) ?: return null, null)
+        }
+        val window = if (selected == null) active else windows.first { it.id == selected.id }
+        val scope = if (window == null || window.id == root.windowId) root else window.root ?: return null
+        if (scope.packageName != root.packageName) return null
+        val viewport = if (window == null) RectF(frame) else selected?.bounds?.let {
+            RectF(it.left, it.top, it.right, it.bottom)
+        } ?: return null
+        val bottom = ScrollPanel.visibleBottom(viewport.box(), keyboards)
+        val keyboardCutsPage = bottom < viewport.bottom || keyboards.any {
+            it.top == bottom && viewport.centerX() in it.left..it.right
+        }
+        viewport.bottom = bottom
+        if (viewport.height() <= 0f) return null
+        val surface = SwipeSurface.scan(scope, viewport.box(), MAX_POPUP_TREE_VISITS, vertical, keyboardCutsPage)
+        val front = window != null && active != null && window.layer > active.layer
+        val area = surface.panel?.let { panel ->
+            val lane = if (selected != null && vertical) ScrollPanel.uncoveredLane(panel, selected, layers) else null
+            RectF(lane?.left ?: panel.left, panel.top, lane?.right ?: panel.right, panel.bottom)
+        } ?: viewport.takeIf { vertical || front || it.width() < frame.width() * .95f || it.height() < frame.height() * .85f }
+        val segment = path(area) ?: return null
+        if (window == null || window.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
+            window.id != scope.windowId || !canCheckSwipe() ||
+            windows.any { it.layer > window.layer && it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
+                Rect().also(it::getBoundsInScreen).contains(((segment.startX + segment.endX) / 2).toInt(),
+                    ((segment.startY + segment.endY) / 2).toInt()) })
+            return SwipePlan(segment, null)
 
-    /** 标准滚动：无障碍滚动动作（跳变式，仅作被拦截页面的兜底；结果以 API 返回为准） */
-    private fun standardScroll(vertical: Boolean, forward: Boolean): Boolean =
-        performScrollAction(vertical, forward)
+        val request = SwipeFallback.Request(pkg, scope.windowId, vertical, forward)
+        val live = runCatching {
+            surface.inspect(request, root.windowId, frame.box(), viewport.box(), refresh) { node, action ->
+                val sent = canCheckSwipe() && runCatching { node.performAction(action) }.getOrDefault(false)
+                Log.i(TAG, "滑动复查：同一前景列表未移动，定向滚动派发=$sent")
+                actionLabelRefresh.onDispatched(sent)
+            }
+        }.getOrNull()
+        return SwipePlan(segment, live?.takeIf { segment.inside(it.position.listBox) })
+    }
 
     /** 摇移只移动页面；2026-10-15 用户要求取消顶部胶囊随方向弹动。 */
     private fun nudgeCommand(vertical: Boolean, forward: Boolean): Boolean {
         val pkg = rootInActiveWindow?.packageName?.toString()
         if (pkg == null || pkg == "com.android.systemui" || pkg == "android" || pkg == "com.miui.home") {
-            actionNote = "⚠️ 桌面/系统页不支持摇移，回到内容页面再用"
+            actionNote = "当前页面不支持摇移"
             return false
         }
         val (dx, dy) = dirOf(vertical, forward)
-        val t0 = SystemClock.elapsedRealtime()
-        val dispatched = nudge(dx, dy)
-        if (!dispatched) return false
-        // 摇移是精准命令，绝不跳页兜底：页面没动就让它安静（用户看得见），事件到达则清除拦截计数
-        // 2026-10-15：滚动事件也由主线程处理，不能 sleep 挡住它；延后观察，不追加手势。
-        mainHandler.postDelayed({
-            if (lastScrollEventAt > t0) gestureNoEventStreak = 0
-        }, NUDGE_GESTURE_MS + 200)
-        return true
+        return nudge(dx, dy)
     }
 
     /**
@@ -1604,7 +1742,7 @@ open class VoiceControlService : AccessibilityService() {
     private fun pinchZoom(zoomIn: Boolean): Boolean {
         val pkg = rootInActiveWindow?.packageName?.toString()
         if (pkg == null || pkg == "com.android.systemui" || pkg == "android" || pkg == "com.miui.home") {
-            actionNote = "⚠️ 桌面/系统页不支持双指缩放，回到内容页面再用"
+            actionNote = "当前页面不支持缩放"
             return false
         }
         val dm = resources.displayMetrics
@@ -1628,69 +1766,10 @@ open class VoiceControlService : AccessibilityService() {
         return dispatched
     }
 
-    // ===== 滚动机制学习缓存（B 线）=====
-    // 第一性原理：每个页面对「标准滚动/手势」的响应特性是稳定的（闲鱼拦截手势、抖音消息页吃掉标准滚动）。
-    // 一次试探学会了就不用每次都付试探成本：记住「这个包名+页面签名+方向 用哪种机制」。
-    // 页面签名用 Activity 名（同一 Activity 不同列表位置对滚动机制响应相同，无需更细）。
-    // 校验方式：v0.23 起用 TYPE_VIEW_SCROLLED 事件流（系统级真相），废弃易误判的界面树指纹采样。
-
-    /** 缓存键：包名|activity|方向 */
-    private fun scrollCacheKey(vertical: Boolean): String? {
-        val root = rootInActiveWindow ?: return null
-        val pkg = root.packageName?.toString() ?: return null
-        val act = try {
-            val cls = root.className?.toString() ?: ""
-            cls.substringAfterLast('.')
-        } catch (_: Exception) { "" }
-        return "${pkg}|${act}|${if (vertical) "v" else "h"}"
-    }
-
-    /** 已学习页面缓存（内存态；onCreate 加载，写穿到磁盘） */
-    private val scrollMechCache = HashMap<String, Boolean>() // value: true=标准滚动有效, false=必须手势
-
-    private fun scrollCacheFile(): File = File(filesDir, "scroll_mech_cache.json")
-
-    // 缓存格式版本：v1 是「标准优先」时代学的，与手势优先策略语义不兼容（会把丝滑页面记成跳变页），加载时直接弃用
-    // v3（v0.57.22）：抖音等翻页容器（ViewPager2）翻页不发滚动事件 → 手势被误学为「拦截→标准滚动」
-    // → 标准滚动选中顶部 tab 小容器（面积门槛修复前的脏数据）——升版本全部弃用重学
-    private val SCROLL_CACHE_VERSION = 3
-
-    private fun loadScrollCache() {
-        runCatching {
-            val f = scrollCacheFile()
-            if (!f.exists()) return
-            val obj = JSONObject(f.readText())
-            if (obj.optInt("_v", 1) != SCROLL_CACHE_VERSION) {
-                Log.w(TAG, "滚动机制缓存版本过旧（标准优先时代所学），已弃用重学")
-                scrollMechCache.clear()
-                f.delete()
-                return
-            }
-            obj.keys().forEach { k -> if (k != "_v") scrollMechCache[k] = obj.getBoolean(k) }
-            Log.i(TAG, "滚动机制缓存已加载：${scrollMechCache.size} 条")
-        }
-    }
-
-    private fun saveScrollCache() {
-        runCatching {
-            val obj = JSONObject()
-            obj.put("_v", SCROLL_CACHE_VERSION)
-            scrollMechCache.forEach { (k, v) -> obj.put(k, v) }
-            scrollCacheFile().writeText(obj.toString())
-        }
-    }
-
-    /** 记住一次学习结果（标准滚动是否在这个页面真的有效） */
-    private fun learnScrollMech(vertical: Boolean, standardWorked: Boolean) {
-        val key = scrollCacheKey(vertical) ?: return
-        scrollMechCache[key] = standardWorked
-        saveScrollCache()
-        Log.i(TAG, "滚动机制学习：$key -> ${if (standardWorked) "标准滚动" else "手势"}")
-    }
-
     /** 只在手势派发后安排一次补读；绝不重放手势，既有快速刷新不变。 */
-    private fun dispatchScreenGesture(gesture: GestureDescription): Boolean {
-        return actionLabelRefresh.onDispatched(shortcutController.dispatchSpoken(gesture))
+    private fun dispatchScreenGesture(gesture: GestureDescription, callback: GestureResultCallback? = null): Boolean {
+        if (callback == null) swipeFallback.reset()
+        return actionLabelRefresh.onDispatched(shortcutController.dispatchSpoken(gesture, callback))
     }
 
     /** 在指定屏幕坐标模拟一次真实点击（对桌面小组件等 performAction 无效的元素同样生效） */
@@ -1731,15 +1810,7 @@ open class VoiceControlService : AccessibilityService() {
 
     /** 当前「点击目标」坐标：网格模式=网格中心，否则屏幕中心；网格浮层未就绪返回 null */
     private fun currentTapPoint(): Pair<Float, Float>? {
-        val region = gridStack.lastOrNull()
-        if (region != null) {
-            val view = gridOverlayView ?: return null
-            val loc = IntArray(2)
-            view.getLocationOnScreen(loc)
-            val cx = region.centerX() * view.width + loc[0]
-            val cy = region.centerY() * view.height + loc[1]
-            return cx to cy
-        }
+        if (gridPage != null) return gridPoint(null)
         val dm = resources.displayMetrics
         return (dm.widthPixels / 2f) to (dm.heightPixels / 2f)
     }
@@ -1784,7 +1855,11 @@ open class VoiceControlService : AccessibilityService() {
         if (depth > MAX_TREE_DEPTH || out.size >= MAX_TREE_NODES) return
         val rect = Rect()
         node.getBoundsInScreen(rect)
-        if (node.isClickable && rect.width() >= dp(24) && rect.height() >= dp(24)) {
+        if (node.isVisibleToUser && !rect.isEmpty && SliderNode.isControl(node)) {
+            // 2026-12-13：HyperOS 两个 slider 都为 clickable=false。相同边界的容器只占一个号。
+            val parent = out.indexOfLast { Rect().also(it::getBoundsInScreen) == rect }
+            if (parent < 0) out.add(node) else out[parent] = node
+        } else if (node.isClickable && rect.width() >= dp(24) && rect.height() >= dp(24)) {
             out.add(node)
         }
         for (i in 0 until node.childCount) {
@@ -1907,10 +1982,15 @@ open class VoiceControlService : AccessibilityService() {
     internal fun readInteractiveWindows(): List<AccessibilityWindowInfo> =
         runCatching { windows }.getOrDefault(emptyList())
 
-    private fun labelRoot(interactiveWindows: List<AccessibilityWindowInfo>): AccessibilityNodeInfo? =
-        rootInActiveWindow ?: runCatching {
+    private val labelPanels by lazy { SystemPanelWindows(this) }
+
+    private fun labelRoot(interactiveWindows: List<AccessibilityWindowInfo>): AccessibilityNodeInfo? {
+        val active = rootInActiveWindow ?: runCatching {
             interactiveWindows.firstOrNull { it.isFocused }?.root ?: interactiveWindows.firstOrNull()?.root
-        }.getOrNull()
+        }.getOrNull() ?: return null
+        if (SystemPanelLayout.systemOwner(active.packageName?.toString())) return active
+        return runCatching { labelPanels.controlsAbove(interactiveWindows, active.windowId) }.getOrNull() ?: active
+    }
 
     // 2026-11-24 朋友圈实测：赞/评论在非焦点的应用子窗口，活动根仍是朋友圈。
     private fun labelPopups(activeId: Int, interactiveWindows: List<AccessibilityWindowInfo>): List<LabelPopup> {
@@ -1991,13 +2071,13 @@ open class VoiceControlService : AccessibilityService() {
         }
         val targets = candidates.map { it.target }
         val rects = targets.map { it.rect }
+        val sliders = mutableSetOf<Int>()
+        val keys = candidates.mapIndexed { i, candidate ->
+            if (SliderNode.isControl(candidate.node)) sliders.add(i + 1)
+            candidate.key()
+        }
         val reviewSnapshot = NumberReviewContext.Snapshot(root.windowId,
-            root.packageName?.toString().orEmpty(), candidates.map { (node, target) ->
-                val r = target.rect
-                // 同数量换页/同位置换目标也不兼容；稳定重画保留相等值。
-                listOf(node.windowId, node.viewIdResourceName, node.className, node.text, node.contentDescription,
-                    "${r.left},${r.top},${r.right},${r.bottom}").joinToString("\u001f")
-            })
+            root.packageName?.toString().orEmpty(), keys, sliders)
         labelRetryCount = 0
         // 指纹与上次相同（页面稳定）→ 不重画；不同（切页/滚动）→ 重画并安排一次落定复查
         val sig = rects.joinToString(",") { "${it.left},${it.top},${it.right},${it.bottom}" }
@@ -2025,6 +2105,47 @@ open class VoiceControlService : AccessibilityService() {
         // 快照与屏幕所画严格一致：重画分支或稳定分支都在此回填（落定复查会再刷新）
         labelTargets = targets
         numberSnapshot = reviewSnapshot
+    }
+
+    private fun LabelCandidate.key(): String {
+        val r = target.rect
+        // 2026-12-21：调一格会把「亮度 52%」改成「亮度 50%」。不可因此失去原滑块，
+        // 也不能只凭相同 viewId 重复调节系统中另一根同名滑块。
+        if (SliderNode.isControl(node)) return listOf(node.windowId, node.viewIdResourceName,
+            node.className, node.hashCode(), SliderControl.stableLabel(node.text),
+            SliderControl.stableLabel(node.contentDescription), "${r.left},${r.top},${r.right},${r.bottom}").joinToString("\u001f")
+        return listOf(node.windowId, node.viewIdResourceName, node.className, node.text, node.contentDescription,
+            "${r.left},${r.top},${r.right},${r.bottom}").joinToString("\u001f")
+    }
+
+    private fun doAdjustSlider(plan: CommandRouting.Decision.AdjustSlider, heard: NumberReviewContext.Snapshot?,
+                               permit: (Boolean) -> Boolean): SliderResult {
+        if (!labelsVisible || labelsOverlayView?.isAttachedToWindow != true || heard == null) return SliderResult.HIDDEN
+        val index = plan.number - 1
+        val snapshot = numberSnapshot ?: return SliderResult.HIDDEN
+        val target = labelTargets.getOrNull(index) ?: return SliderResult.MISSING
+        fun changed(): SliderResult {
+            scheduleLabelsRefresh()
+            return SliderResult.CHANGED
+        }
+        if (plan.number !in snapshot.sliderNumbers) return SliderResult.NOT_SLIDER
+        if (plan.number !in heard.sliderNumbers) return changed()
+        val windows = readInteractiveWindows()
+        val root = labelRoot(windows) ?: return changed()
+        if (root.windowId != snapshot.windowId || root.packageName?.toString() != snapshot.packageName) return changed()
+        // 同名、同 ID 的两根滑块必须靠当前编号的窗口和位置区分。页面换了不改猜别的滑块。
+        val live = screenLabelCandidates(root, labelPopups(root.windowId, windows)).getOrNull(index) ?: return changed()
+        val node = live.node
+        if (target != live.target || !node.refresh() || Rect().also(node::getBoundsInScreen) != target.rect ||
+            !SliderControl.sameTarget(heard, snapshot, index, live.key()) ||
+            !shortcutPointExposed(node.windowId, target.rect.centerX(), target.rect.centerY())) return changed()
+        val result = SliderNode.adjust(node, plan.increase, snapshot.packageName,
+            { audioManager().getStreamMaxVolume(AudioManager.STREAM_MUSIC) }, permit)
+        if (result.sent) {
+            scheduleLabelsRefresh()
+            actionLabelRefresh.onDispatched(true)
+        }
+        return result
     }
 
     /** 落定复查：600ms 后再刷新一次，纠正切换过渡期可能画错的位置 */
@@ -2112,7 +2233,7 @@ open class VoiceControlService : AccessibilityService() {
     private fun doTapLabel(number: Int): Boolean {
         if (number < 1) return false
         // 主线程（识别回调本就在主线程）直接执行并如实返回——旧版派发即返回 true，
-        // 抖音现场实锤：使用记录出现「没点上却记 ✅ 已执行」的假成功
+        // 抖音现场实锤：使用记录出现「没点上却记 已执行」的假成功
         if (android.os.Looper.myLooper() == mainLooper) return tapLabelInternal(number)
         mainHandler.post { tapLabelInternal(number) }
         return true   // 非主线程兜底：无法同步取结果（正常调用都走主线程分支）
@@ -2122,14 +2243,14 @@ open class VoiceControlService : AccessibilityService() {
         val interactiveWindows = readInteractiveWindows()
         val root = labelRoot(interactiveWindows)
         if (root == null) {
-            updateBar("⚠️ 拿不到当前窗口，请重试")
+            warnBar("无法读取当前页面")
             Log.w(TAG, "点击编号 $number 失败：拿不到当前窗口")
             return false
         }
         val c = labelCenter(root, interactiveWindows, number)
         if (c == null) {
             // 假成功是欺骗：编号越界必须明确告知，而不是闪一下「已执行」
-            updateBar("⚠️ 没有编号 $number（看清屏幕编号范围）")
+            warnBar("未找到编号 $number")
             Log.w(TAG, "点击编号 $number 失败：越界/无窗口")
             return false
         }
@@ -2142,7 +2263,7 @@ open class VoiceControlService : AccessibilityService() {
 
     /** 长按第 number 个可编号元素（编号模式：显示编号后说「长按 1」）。
      *  2026-09-30 执行反馈分层轮：旧实现无条件 post 后返回 true——编号越界/无窗口也要等
-     *  排队跑完才弹「没有编号」，而 VoiceService 已先写了「✅」（已排队被谎报成已执行）。
+     *  排队跑完才弹「没有编号」，而 VoiceService 已先写了「已执行」（已排队被谎报成已执行）。
      *  修法=doTapLabel 同款主线程同步：越界/无窗口同步返回 false，反馈符合真实证据。 */
     private fun doLongPressLabel(number: Int): Boolean {
         if (number < 1) return false
@@ -2155,13 +2276,13 @@ open class VoiceControlService : AccessibilityService() {
         val interactiveWindows = readInteractiveWindows()
         val root = labelRoot(interactiveWindows)
         if (root == null) {
-            updateBar("⚠️ 拿不到当前窗口，请重试")
+            warnBar("无法读取当前页面")
             Log.w(TAG, "长按编号 $number 失败：拿不到当前窗口")
             return false
         }
         val c = labelCenter(root, interactiveWindows, number)
         if (c == null) {
-            updateBar("⚠️ 没有编号 $number（看清屏幕编号范围）")
+            warnBar("未找到编号 $number")
             Log.w(TAG, "长按编号 $number 失败：越界/无窗口")
             return false
         }
@@ -2460,245 +2581,81 @@ open class VoiceControlService : AccessibilityService() {
 
     // ===== 网格（元素识别不到的兜底，逐级缩小定位） =====
 
-    /** 显示网格：从全屏开始切 GRID_COLS×GRID_ROWS 格（归一化比例，避免状态栏偏移错位） */
-    private fun doShowGrid() {
-        mainHandler.post {
-            gridStack.clear()
-            gridStack.add(RectF(0f, 0f, 1f, 1f))
-            redrawGrid()
-        }
+    private fun doShowGrid(): Boolean {
+        if (Looper.myLooper() != mainLooper) return mainHandler.post { doShowGrid() }
+        return displayPage(VoiceGrid.Page())
     }
 
-    /** 缩放到第 number 格：把该格放大为新的网格区域（不是点击） */
-    private fun doZoomGrid(number: Int): Boolean {
-        val region = gridStack.lastOrNull() ?: return false
-        val total = GRID_COLS * GRID_ROWS
-        if (number < 1 || number > total) {
-            Log.w(TAG, "缩放失败：编号 $number 超出范围（1~$total）")
-            return false
-        }
-        if (gridStack.size >= MAX_GRID_LEVEL) {
-            Log.w(TAG, "已缩到最小（最多 ${MAX_GRID_LEVEL - 1} 次），无法继续缩小")
-            return false
-        }
-        mainHandler.post {
-            val cellW = region.width() / GRID_COLS
-            val cellH = region.height() / GRID_ROWS
-            val col = (number - 1) % GRID_COLS
-            val row = (number - 1) / GRID_COLS
-            gridStack.add(
-                RectF(
-                    region.left + col * cellW,
-                    region.top + row * cellH,
-                    region.left + (col + 1) * cellW,
-                    region.top + (row + 1) * cellH
-                )
+    private fun doLayoutGrid(request: VoiceGrid.Request): VoiceGrid? {
+        val current = gridPage ?: VoiceGrid.Page()
+        val screen = realScreenRect()
+        val page = current.relayout(request, screen.width() > screen.height()) ?: return null
+        return page.shape.takeIf { displayPage(page) }
+    }
+
+    /** 网格区域与布局同步切换。复用同一浮层，不先移除再等下一帧重建。 */
+    private fun displayPage(page: VoiceGrid.Page): Boolean {
+        if (labelsVisible) doHideLabels()
+        val existing = gridOverlayView
+        if (existing == null) {
+            val wm = windowManager ?: return false
+            val view = GridOverlayView(this, page)
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
             )
-            redrawGrid()
-            Log.i(TAG, "缩放到第 $number 格（第 ${gridStack.size} 层）")
-        }
+            if (runCatching { wm.addView(view, params) }.isFailure) return false
+            gridOverlayView = view
+        } else existing.show(page)
+        gridPage = page
         return true
     }
 
-    /** 点击当前网格区域中心；网格保持显示，用户说「隐藏网格」或会话结束时才清理。
-     *  2026-09-30 执行反馈分层轮：主线程同步派发（同 doTapText 模式），返回=手势派发结果 */
-    private fun doTapGridCenter(): Boolean {
-        val region = gridStack.lastOrNull() ?: return false
-        val view = gridOverlayView ?: return false
-        // 2026-09-30 收尾轮：浮层已创建但尚未布局（width/height=0）时拒绝派发——
-        // 零尺寸视图会把坐标算到视图原点（错误位置），宁可不点也不点错
-        if (view.width <= 0 || view.height <= 0) {
-            Log.w(TAG, "网格浮层未布局（${view.width}x${view.height}），拒绝点击中心")
-            return false
-        }
-        // 坐标同步计算并登记（v0.57.21）：execute() 返回时 lastGridTapPoint 已就绪——
-        // 日志实锤的 bug：轻点点中网格格心，但「重复」重放轻点命令→网格已清→落到屏幕
-        // 几何中心；同步登记后识别层可把该次轻点记成点位动作，重复=原位再点
-        val loc = IntArray(2)
-        view.getLocationOnScreen(loc)
-        val cx = region.centerX() * view.width + loc[0]
-        val cy = region.centerY() * view.height + loc[1]
-        lastGridTapPoint = cx to cy
-        if (android.os.Looper.myLooper() == mainLooper) {
-            val ok = tapAt(cx, cy)
-            Log.i(TAG, "网格点击中心 @(${cx.toInt()},${cy.toInt()}) -> $ok")
-            return ok
-        }
-        mainHandler.post {
-            val ok = tapAt(cx, cy)
-            Log.i(TAG, "网格点击中心 @(${cx.toInt()},${cy.toInt()}) -> $ok")
-        }
-        return true
+    private fun doZoomGrid(number: Int): Boolean {
+        if (gridOverlayView?.pointOnly == true) return false
+        val child = gridPage?.zoom(number) ?: return false
+        return displayPage(child)
     }
 
-    /** 点击第 number 格中心（网格显示时一步式直接点该格，不用先缩到最小）；点击后保持当前网格。
-     *  2026-09-30：主线程同步派发（同款模式）——越界/无网格同步拒绝，返回=手势派发结果 */
-    private fun doTapGridCell(number: Int): Boolean {
-        val region = gridStack.lastOrNull() ?: return false
-        val total = GRID_COLS * GRID_ROWS
-        if (number < 1 || number > total) {
-            Log.w(TAG, "点击失败：编号 $number 超出范围（1~$total）")
-            return false
-        }
-        val view = gridOverlayView ?: return false
-        // 2026-09-30 收尾轮：零尺寸视图拒绝派发（坐标会算错，宁可不点也不点错）
-        if (view.width <= 0 || view.height <= 0) {
-            Log.w(TAG, "网格浮层未布局（${view.width}x${view.height}），拒绝点击第 $number 格")
-            return false
-        }
-        // 坐标在主线程同步计算并记录（供「重复」回放同一点位），点击派发给系统后清除网格。
-        // 2026-09-30 网格误点修复：行号此前误用 GRID_ROWS——改走 gridCellCenterNormalized
-        // （与 doZoomGrid 同一几何：3 列按行填充，第 4 格=第二行第一列）
-        val (nx, ny) = gridCellCenterNormalized(number)
+    /** 点击、长按和拖动锚点统一从当前层取位置，不能拿未绘制的新层去点旧格。 */
+    private fun gridPoint(number: Int?): Pair<Float, Float>? {
+        val page = gridPage ?: return null
+        val view = gridOverlayView ?: return null
+        val area = view.target(page, number) ?: return null
         val loc = IntArray(2)
         view.getLocationOnScreen(loc)
-        val cx = (region.left + nx * region.width()) * view.width + loc[0]
-        val cy = (region.top + ny * region.height()) * view.height + loc[1]
-        lastGridTapPoint = cx to cy
-        if (android.os.Looper.myLooper() == mainLooper) {
-            val ok = tapAt(cx, cy)
-            Log.i(TAG, "点击第 $number 格 @(${cx.toInt()},${cy.toInt()}) -> $ok")
-            return ok
-        }
-        mainHandler.post {
-            val ok = tapAt(cx, cy)
-            Log.i(TAG, "点击第 $number 格 @(${cx.toInt()},${cy.toInt()}) -> $ok")
-        }
-        return true
+        return (area.x * view.width + loc[0]) to (area.y * view.height + loc[1])
     }
 
-    /** 长按第 number 格中心（v0.57.19 用户需求：无编号页面用网格精确定位长按）。
-     *  坐标计算与点击格同源；长按后保持当前网格；lastGridTapPoint 同步记录（供「重复」回放）。
-     *  2026-09-30：主线程同步派发（同款模式），返回=手势派发结果 */
-    private fun doLongPressGridCell(number: Int): Boolean {
-        val region = gridStack.lastOrNull() ?: return false
-        val total = GRID_COLS * GRID_ROWS
-        if (number < 1 || number > total) {
-            Log.w(TAG, "长按失败：编号 $number 超出范围（1~$total）")
-            return false
-        }
-        val view = gridOverlayView ?: return false
-        // 2026-09-30 收尾轮：零尺寸视图拒绝派发（坐标会算错，宁可不点也不点错）
-        if (view.width <= 0 || view.height <= 0) {
-            Log.w(TAG, "网格浮层未布局（${view.width}x${view.height}），拒绝长按第 $number 格")
-            return false
-        }
-        // 2026-09-30 网格误点修复：行号此前误用 GRID_ROWS——改走 gridCellCenterNormalized
-        val (nx, ny) = gridCellCenterNormalized(number)
-        val loc = IntArray(2)
-        view.getLocationOnScreen(loc)
-        val cx = (region.left + nx * region.width()) * view.width + loc[0]
-        val cy = (region.top + ny * region.height()) * view.height + loc[1]
-        lastGridTapPoint = cx to cy
-        if (android.os.Looper.myLooper() == mainLooper) {
-            val ok = longPressAt(cx, cy)
-            Log.i(TAG, "长按第 $number 格 @(${cx.toInt()},${cy.toInt()}) -> $ok")
-            return ok
-        }
-        mainHandler.post {
-            val ok = longPressAt(cx, cy)
-            Log.i(TAG, "长按第 $number 格 @(${cx.toInt()},${cy.toInt()}) -> $ok")
-        }
-        return true
+    private fun doTapGridCenter() = dispatchGridPoint(null, false)
+    private fun doTapGridCell(number: Int) = dispatchGridPoint(number, false)
+    private fun doLongPressGridCell(number: Int) = dispatchGridPoint(number, true)
+
+    private fun dispatchGridPoint(number: Int?, longPress: Boolean): Boolean {
+        val point = gridPoint(number) ?: return false
+        val ok = if (longPress) longPressAt(point.first, point.second) else tapAt(point.first, point.second)
+        if (ok) lastGridTapPoint = point
+        return ok
     }
 
     private fun doHideGrid() {
-        gridStack.clear()
-        mainHandler.post { removeGridOverlay() }
+        if (Looper.myLooper() != mainLooper) { mainHandler.post { doHideGrid() }; return }
+        removeGridOverlay()
     }
 
-    /** 撤销上一次缩放：返回上一级网格 */
-    private fun doGridBack() {
-        if (gridStack.size <= 1) {
-            Log.w(TAG, "已是最外层网格，无法返回")
-            return
-        }
-        mainHandler.post {
-            gridStack.removeAt(gridStack.lastIndex)
-            redrawGrid()
-            Log.i(TAG, "返回上一级网格（第 ${gridStack.size} 层）")
-        }
+    private fun doGridBack(): Boolean {
+        val parent = gridPage?.previous ?: return false
+        return displayPage(parent)
     }
 
     private fun removeGridOverlay() {
+        gridPage = null
         gridOverlayView?.let { runCatching { windowManager?.removeView(it) } }
         gridOverlayView = null
-    }
-
-    /** 按当前网格栈顶区域重画网格浮层 */
-    private fun redrawGrid() {
-        val region = gridStack.lastOrNull() ?: return
-        removeGridOverlay()
-        val view = GridOverlayView(this, region, GRID_COLS, GRID_ROWS)
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        )
-        runCatching { windowManager?.addView(view, params) }
-        gridOverlayView = view
-        Log.i(TAG, "网格已显示：${GRID_COLS}×${GRID_ROWS} = ${GRID_COLS * GRID_ROWS} 格")
-    }
-
-    /** 全屏浮层：在当前缩放区域内画网格线 + 每格编号（带半透明遮罩，让线清晰可见） */
-    private class GridOverlayView(
-        context: Context,
-        private val region: RectF,
-        private val cols: Int,
-        private val rows: Int,
-    ) : View(context) {
-    private val gridPaint = Paint().apply {
-        color = 0xB3FFFFFF.toInt()
-        strokeWidth = 2f
-    }
-    private val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        // iOS 语音控制编号徽章：近黑实心圆（与文字标签同一套）
-        color = 0xF21C1C1E.toInt()
-        style = Paint.Style.FILL
-    }
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textAlign = Paint.Align.CENTER
-        isFakeBoldText = true
-    }
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            canvas.drawColor(0x14000000) // 极淡遮罩：1:1 贴近 iOS（不压暗内容），仅给细线一点托底
-            // 归一化比例 × 浮层实际尺寸，彻底避免状态栏偏移导致的错位
-            val w = width.toFloat()
-            val h = height.toFloat()
-            val left = region.left * w
-            val top = region.top * h
-            val rw = region.width() * w
-            val rh = region.height() * h
-            val cellW = rw / cols
-            val cellH = rh / rows
-            // 网格线（含外边框）
-            for (i in 0..cols) canvas.drawLine(left + cellW * i, top, left + cellW * i, top + rh, gridPaint)
-            for (j in 0..rows) canvas.drawLine(left, top + cellH * j, left + rw, top + cellH * j, gridPaint)
-            val density = resources.displayMetrics.scaledDensity
-            // 编号随格子大小自适应：全屏时适中，缩小后随之变小，避免堆叠
-            val cellMinDim = minOf(cellW, cellH)
-            val radius = (cellMinDim * 0.28f).coerceIn(6f * density, 16f * density)
-            textPaint.textSize = (cellMinDim * 0.32f).coerceIn(9f * density, 15f * density)
-            val fm = textPaint.fontMetrics
-            var n = 1
-            for (row in 0 until rows) {
-                for (col in 0 until cols) {
-                val cx = left + (col + 0.5f) * cellW
-                val cy = top + (row + 0.5f) * cellH
-                canvas.drawCircle(cx, cy, radius, circlePaint)
-                val ty = cy - (fm.ascent + fm.descent) / 2f
-                canvas.drawText(n.toString(), cx, ty, textPaint)
-                n++
-                }
-            }
-        }
     }
 
     /** 屏幕内容变化时防抖刷新编号（300ms 合并一次） */

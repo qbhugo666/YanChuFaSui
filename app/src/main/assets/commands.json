@@ -29,7 +29,7 @@
         { "id": "exit_session", "command": "退出",         "aliases": ["退出会话", "停止", "结束会话", "结束"], "action": "exit_session" },
         { "id": "show_labels",  "command": "显示编号",     "aliases": ["显示数字", "编号", "显示标签"], "action": "show_labels" },
         { "id": "show_grid",    "command": "显示网格",     "aliases": ["网格", "显示格子", "格子"], "action": "show_grid" },
-        { "id": "hide_grid",    "command": "退出网格",     "aliases": ["取消网格", "关闭网格"], "action": "hide_grid" },
+        { "id": "hide_grid",    "command": "隐藏网格",     "aliases": ["取消网格", "关闭网格"], "action": "hide_grid" },
         { "id": "grid_back",    "command": "退回",         "aliases": ["回退", "取消缩放"], "action": "grid_back" },
         { "id": "hide_overlays","command": "隐藏显示",     "aliases": ["隐藏", "关闭显示", "清除", "取消显示"], "action": "hide_overlays" }
       ]

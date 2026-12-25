@@ -3,6 +3,8 @@ package com.voicecontrol.app
 import android.app.Activity
 import android.content.Context
 import android.content.res.Configuration
+import android.os.Build
+import android.os.Bundle
 
 /**
  * 昼夜主题基类（v0.33.0 深色模式）：所有页面继承本类。
@@ -22,6 +24,27 @@ abstract class ThemedActivity : Activity() {
     override fun attachBaseContext(newBase: Context) {
         appliedDarkMode = currentDarkMode(newBase)
         super.attachBaseContext(applyDarkPref(newBase))
+    }
+
+    // 仅接管应用内部的前进和返回。启动首页、授权或跳到外部时沿用系统行为。
+    @Suppress("DEPRECATION")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (this is MainActivity) return
+        if (Build.VERSION.SDK_INT >= 34) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, R.anim.page_enter, R.anim.page_recede)
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, R.anim.page_return, R.anim.page_leave)
+        } else if (savedInstanceState == null) {
+            overridePendingTransition(R.anim.page_enter, R.anim.page_recede)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun finish() {
+        super.finish()
+        if (this !is MainActivity && Build.VERSION.SDK_INT < 34) {
+            overridePendingTransition(R.anim.page_return, R.anim.page_leave)
+        }
     }
 
     override fun onResume() {

@@ -6,23 +6,42 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
 import android.view.Window
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 
-/**
- * 设置页（v0.31.0，对标设计稿）：语音 / 反馈(震动) / 服务(无障碍) / 关于。
- * 震动开关默认关（用户拍板），SharedPreferences 持久化，VoiceService 执行命令时读取。
- */
 class SettingsActivity : ThemedActivity() {
+
+    private var guideExpanded = false
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("sensitivityGuide", guideExpanded)
+        super.onSaveInstanceState(outState)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_settings)
+
+        findViewById<ScrollView>(R.id.settings_scroll).bindHeaderEdge(findViewById(R.id.scroll_edge))
+        val guide = findViewById<View>(R.id.sens_guide)
+        val help = findViewById<TextView>(R.id.btn_sens_help)
+        fun showGuide(expanded: Boolean) {
+            guideExpanded = expanded
+            guide.visibility = if (expanded) View.VISIBLE else View.GONE
+            help.text = if (expanded) "收起" else "怎么调"
+        }
+        showGuide(savedInstanceState?.getBoolean("sensitivityGuide") == true)
+        help.setOnClickListener {
+            showGuide(!guideExpanded)
+            guide.revealContent(guideExpanded)
+        }
 
         findViewById<android.view.View>(R.id.btn_back).setOnClickListener { finish() }
 
@@ -48,7 +67,7 @@ class SettingsActivity : ThemedActivity() {
             darkValue.text = modes[mode.coerceIn(0, 2)]
         }
         refreshDarkLabel()
-        // v0.56.22：单一动作的卡（外观/反馈/服务）整卡可按——按下整块下沉（NeuCardView 按压反转阴影）
+        // 深色、反馈、服务都支持点击整行。
         findViewById<android.view.View>(R.id.card_appearance).setOnClickListener {
             showDarkModeDialog()
         }
@@ -72,14 +91,9 @@ class SettingsActivity : ThemedActivity() {
         seek.progressDrawable = resources.getDrawable(R.drawable.neu_slider_track, theme)
         seek.thumb = resources.getDrawable(R.drawable.neu_slider_thumb, theme)
         fun refreshSensText(level: Int) {
-            sensValue.text = when {
-                level == RecognitionSensitivity.DEFAULT_LEVEL -> "$level（默认推荐）"
-                level >= RecognitionSensitivity.MAX_LEVEL -> "$level · 远场"
-                level == 9 -> "$level · 弱声"
-                else -> "$level"
-            }
+            sensValue.text = sensitivityLabel(level)
         }
-        // 档位色（v0.56.11）：1~8 品牌蓝（与开关指示灯同源）· 9 橙=弱声 · 10 红=远场，
+        // 档位色：1~8 品牌蓝，9 和 10 两档用暖色提醒容易误触。
         // 只染进度细线——滑块保持中性凸面，不再整条同色（v0.55 的绿在雾蓝底上像贴纸）
         fun refreshSensColor(level: Int) {
             val color = when {
@@ -133,15 +147,11 @@ class SettingsActivity : ThemedActivity() {
         findViewById<android.view.View>(R.id.row_config_import).setOnClickListener {
             showImportDialog()
         }
+        findViewById<View>(R.id.row_lab).setOnClickListener {
+            startActivity(Intent(this, LabActivity::class.java))
+        }
 
         // 无障碍服务：状态展示 + 点击跳系统设置
-        val state = findViewById<TextView>(R.id.tv_a11y_state)
-        fun refreshA11y() {
-            val on = AccessibilityHelper.isServiceEnabled(this)
-            state.text = if (on) "已开启" else "未开启"
-            state.setTextColor(if (on) 0xFF34C759.toInt() else 0xFFFF3B30.toInt())
-        }
-        refreshA11y()
         findViewById<android.view.View>(R.id.card_service).setOnClickListener {
             runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         }
@@ -220,21 +230,13 @@ class SettingsActivity : ThemedActivity() {
         }
     }
 
-    /** 随选朗读是否已启用（微信编号/点击/听写的白名单钥匙） */
-    private fun stsEnabled(): Boolean {
-        val s = android.provider.Settings.Secure.getString(
-            contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ) ?: return false
-        return s.contains("SelectToSpeakService", ignoreCase = true)
-    }
-
     override fun onResume() {
         super.onResume()
         // 从系统设置页返回时刷新无障碍状态
         val state = findViewById<TextView>(R.id.tv_a11y_state)
         val on = AccessibilityHelper.isServiceEnabled(this)
         state.text = if (on) "已开启" else "未开启"
-        state.setTextColor(if (on) 0xFF34C759.toInt() else 0xFFFF3B30.toInt())
+        state.setTextColor(getColor(if (on) R.color.text_primary else R.color.shortcut_discard_text))
     }
 
     /** 灵敏度拖动档位轻震（v0.56.21）：跟随「震动反馈」开关，12ms 短震=哒的一声 */
@@ -249,14 +251,14 @@ class SettingsActivity : ThemedActivity() {
         }
     }
 
-    /** 卡片式深色模式选择弹窗：居中标题 + 三行单选（右侧蓝点指示）+ 完成胶囊；选中即生效 */    private fun showDarkModeDialog() {
-        val modes = arrayOf("跟随系统", "浅色", "深色")
+    private fun showDarkModeDialog() {
         val dialog = android.app.Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog.setContentView(R.layout.dialog_dark_mode)
         dialog.setCancelable(true)
         dialog.setCanceledOnTouchOutside(true)
 
+        val rows = listOf(R.id.row_follow, R.id.row_light, R.id.row_dark)
         val radios = listOf(
             dialog.findViewById<ImageView>(R.id.radio_follow),
             dialog.findViewById<ImageView>(R.id.radio_light),
@@ -266,28 +268,36 @@ class SettingsActivity : ThemedActivity() {
             val current = getSharedPreferences("app", MODE_PRIVATE)
                 .getInt("dark_mode", ThemedActivity.DARK_FOLLOW_SYSTEM)
             radios.forEachIndexed { i, iv ->
+                dialog.findViewById<android.view.View>(rows[i]).isSelected = i == current.coerceIn(0, 2)
                 iv.setImageResource(if (i == current.coerceIn(0, 2)) R.drawable.ic_radio_on else R.drawable.ic_radio_off)
             }
         }
         refreshRadios()
 
-        val rows = listOf(R.id.row_follow, R.id.row_light, R.id.row_dark)
+        var switching = false
         rows.forEachIndexed { i, rowId ->
             dialog.findViewById<android.view.View>(rowId).setOnClickListener {
+                if (switching) return@setOnClickListener
+                if (i == currentDarkMode(this)) {
+                    dialog.dismiss()
+                    return@setOnClickListener
+                }
+                switching = true
                 getSharedPreferences("app", MODE_PRIVATE).edit().putInt("dark_mode", i).apply()
                 refreshRadios()
-                // 给用户 180ms 看到勾选反馈，再按新主题整页重载
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                val applyTheme = Runnable {
+                    if (isDestroyed || isFinishing) return@Runnable
                     dialog.dismiss()
                     recreate()
-                }, 180)
+                }
+                if (motionEnabled()) it.postDelayed(applyTheme, 120L) else applyTheme.run()
             }
         }
         dialog.findViewById<android.view.View>(R.id.btn_dark_done).setOnClickListener { dialog.dismiss() }
 
-        dialog.show()
+        dialog.showPanel()
         dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
         val dm = resources.displayMetrics
-        dialog.window?.setLayout((dm.widthPixels * 0.82).toInt(), android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+        dialog.window?.setLayout(minOf((dm.widthPixels * .9).toInt(), (dm.density * 440).toInt()), android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
     }
 }

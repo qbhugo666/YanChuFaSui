@@ -100,6 +100,8 @@ class NumberOverrideSafetyTest {
             var total=0;var beforeCorrect=0;var afterCorrect=0;var prevented=0;var lost=0;var newWrong=0
             var offCorrect=0;var rescuesVsOff=0;var harmVsOff=0;var controlChanges=0;var newControlActions=0
             var retiredTapChanges=0
+            val blockedRepeats = mutableSetOf<String>()
+            var previousOffCorrect=0;var additions=0;var withheld=0;var offChanges=0
             // 2026-11-05 用户停用点一下：逐条核对过的旧录音误点改为不执行；不改冻结账本。
             val retiredTapCases = setOf("pair-final2-0018-reverb", "pair-final2-0019-low",
                 "pair-final2-0023-onset90", "pair-final2-0076-reverb", "pair-final2-0086-clean",
@@ -112,19 +114,68 @@ class NumberOverrideSafetyTest {
                 val result=row.getJSONObject("results")
                 val off=result.getJSONObject("off").getString("final")
                 val before=old.getString("current_on");val after=result.getJSONObject("suffix").getString("final")
-                if (row.getString("case_id") in retiredTapCases) {
+                val truth=old.optString("truth").takeIf { it.startsWith("TapNumber:") }
+                val prior = old.getString("off")
+                val heard = row.getString("asr_text")
+                if (truth != null && prior == truth) previousOffCorrect++
+                if (prior != off) offChanges++
+                val caseId = row.getString("case_id")
+                if (caseId in ambiguousRepeatClips) {
+                    assertEquals(ambiguousRepeatClips.getValue(caseId), heard)
+                    assertEquals("重复四次", old.getString("spoken_text"))
+                    assertEquals("Repeat", prior)
+                    assertEquals("Repeat", before)
+                    for (side in listOf("off", "current", "pair", "suffix", "suffix_off")) {
+                        assertEquals(heard, "no_action", result.getJSONObject(side).getString("final"))
+                        assertEquals(heard, 0, result.getJSONObject(side).getInt("dispatch_count"))
+                    }
+                    assertTrue(blockedRepeats.add(caseId))
+                } else if (caseId in retiredTapCases) {
                     assertEquals("reviewed old alias action", "tap", old.getString("off"))
                     assertEquals("retired alias must not redirect to another action", "no_action", off)
                     retiredTapChanges++
-                } else assertEquals("OFF changed: ${row.getString("case_id")}",old.getString("off"),off)
+                } else if (prior != off) {
+                    // 旧账本固定，逐条检查新增动作的类型和号码，不以正确总数抵消新误点。
+                    when {
+                        off.startsWith("TapNumber:") -> {
+                            assertEquals(heard, truth, off)
+                            assertEquals(heard, truth, after)
+                            additions++
+                        }
+                        off.startsWith("LongPressNumber:") -> {
+                            val n = requireNotNull(CommandRouting.extractLongPressNumber(old.getString("spoken_text")))
+                            // 旧账本区分等待点选与直接长按，但直接长按只留了类型，没有目标号。
+                            assertEquals(heard, if (heard == "长按六") "LongPressNumber" else "long_press", prior)
+                            assertEquals(heard, "LongPressNumber:$n", off)
+                        }
+                        off == "no_action" -> {
+                            assertEquals(0, result.getJSONObject("off").getInt("dispatch_count"))
+                            if (prior.startsWith("TapNumber:")) {
+                                assertTrue(heard, old.getString("spoken_text").startsWith("不") ||
+                                    old.getString("spoken_text") in setOf("别点十", "四点十分") ||
+                                    heard == "点击是" || heard == "点几是")
+                                if (prior == truth) {
+                                    assertEquals("点击是", heard)
+                                    assertEquals("TapNumber:10", prior)
+                                    withheld++
+                                }
+                            } else {
+                                assertTrue(heard, CommandRouting.isExplicitTextTap(heard))
+                                assertTrue(prior in setOf("tap", "show_labels", "volume_down"))
+                            }
+                        }
+                        else -> fail("Unreviewed change $heard $prior -> $off")
+                    }
+                }
                 assertEquals(off,result.getJSONObject("suffix_off").getString("final"))
-                val truth=old.optString("truth").takeIf { it.startsWith("TapNumber:") }
                 if (truth != null) {
                     total++
                     if (before==truth) beforeCorrect++
                     if (after==truth) afterCorrect++
                     if (before!=truth && after==truth) prevented++
                     if (before==truth && after!=truth) {
+                        assertEquals("previously correct number redirected: $heard", "no_action", after)
+                        assertTrue(heard, heard == "点击是" || heard == "点几是")
                         newWrong++
                         if (off!=truth) lost++
                     }
@@ -139,6 +190,7 @@ class NumberOverrideSafetyTest {
                     .put("asr_text",row.getString("asr_text")).put("truth",truth ?: JSONObject.NULL)
                     .put("off",off).put("before",before).put("after",after))
             }
+            assertEquals(ambiguousRepeatClips.keys.intersect(baselineById.keys), blockedRepeats)
             assertEquals("candidate caused an error outside losing an existing rescue",lost,newWrong)
             assertEquals("new control actions",0,newControlActions)
             assertEquals("original OFF-correct numbers still overridden wrongly",0,harmVsOff)
@@ -151,18 +203,28 @@ class NumberOverrideSafetyTest {
                 .put("changed_correct_to_wrong",newWrong).put("net_correct_change",afterCorrect-beforeCorrect)
                 .put("off_correct",offCorrect).put("rescues_vs_off",rescuesVsOff).put("harm_vs_off",harmVsOff)
                 .put("control_changes",controlChanges).put("new_control_actions",newControlActions)
-                .put("off_changes",retiredTapChanges).put("off_change_reason","user_removed_tap_alias")
+                .put("off_changes",offChanges).put("retired_tap_changes",retiredTapChanges)
+                .put("old_off_correct",previousOffCorrect).put("new_off_correct_cases",additions)
+                .put("withheld_correct_cases",withheld)
                 .put("evidence","already_analysed_synthetic_development_not_independent_or_human_accuracy")
                 .put("changes",changes)
             summaries.put(summary)
             if (name=="number_known_development") {
                 assertEquals(792,total)
+                assertEquals(411,previousOffCorrect)
+                assertEquals(21,additions)
+                assertEquals(1,withheld)
+                assertEquals(431,offCorrect)
                 assertEquals(410,beforeCorrect)
                 assertTrue("must improve net decisions, not just suppress all review",afterCorrect>beforeCorrect)
             } else {
                 assertEquals(60,total)
+                assertEquals(35,previousOffCorrect)
+                assertEquals(36,offCorrect)
+                assertEquals(1,additions)
+                assertEquals(0,withheld)
                 assertEquals(42,beforeCorrect)
-                assertEquals(42,afterCorrect)
+                assertEquals(43,afterCorrect)
             }
         }
         out.resolve("summary.json").writeText(JSONObject().put("datasets",summaries).toString(2),Charsets.UTF_8)

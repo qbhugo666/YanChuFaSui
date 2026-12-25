@@ -18,8 +18,9 @@ import java.io.File
  * 预期答案来自明确的行为规范（历史 bug 修复的验收描述），不是拿待测算法生成自身答案。
  *
  * 覆盖边界（如实声明）：本 runner 只覆盖「候选→拟执行动作」的确定性前半链。
+ * 文字目标未命中后的口令与应用名竞争见 SpokenTargetRoutingTest。
  * 执行器相关路径（听写触发/落笔、「继续」延期、「退出」红线、语气词、点击屏幕直通、
- * 说法录入、长按待命、tapText 失败后的拼音模糊兜底）仍在 VoiceService——它们依赖
+ * 说法录入、长按待命）仍在 VoiceService——它们依赖
  * 真实无障碍服务/输入框状态，按任务书「小步提取」暂不伪造，后续里程碑逐条迁入。
  */
 class ProductionRoutingCorpusTest {
@@ -82,6 +83,32 @@ class ProductionRoutingCorpusTest {
     )
 
     // ---------- 1. 生产词表全量：每个命令词/别名 exact 命中自己的动作 ----------
+
+    @Test fun allSpokenFormsSurviveTheActualSpaceRemovalAndOverlayModes() {
+        val contexts = listOf(ctxDefault, ctxWithLastAction, ctxGrid, ctxLabels)
+        val misses = mutableListOf<String>()
+        val groups = org.json.JSONObject(productionJson()).getJSONArray("groups")
+        for (g in 0 until groups.length()) {
+            val list = groups.getJSONObject(g).getJSONArray("commands")
+            for (i in 0 until list.length()) {
+                val cmd = list.getJSONObject(i)
+                val aliases = cmd.getJSONArray("aliases")
+                val forms = listOf(cmd.getString("command")) + List(aliases.length()) { aliases.getString(it) }
+                for (phrase in forms) {
+                    val heard = phrase.replace(" ", "")
+                    val action = cmd.getString("action")
+                    if ("退出" in heard && action != "exit_session") misses += "$phrase → 提前结束会话"
+                    if (shouldArmDictation(heard, matcher)) misses += "$phrase → 误进听写"
+                    for ((j, ctx) in contexts.withIndex()) {
+                        val p = CommandRouting.planCommand(heard, ctx, matcher)
+                        if (p !is CommandRouting.Decision.DispatchCommand || p.action != action ||
+                            p.method != "exact") misses += "$phrase/$j → $p"
+                    }
+                }
+            }
+        }
+        assertTrue(misses.joinToString("\n"), misses.isEmpty())
+    }
 
     @Test fun `生产词表全部命令词与别名各自命中正确动作`() {
         val root = org.json.JSONObject(productionJson())
@@ -254,6 +281,30 @@ class ProductionRoutingCorpusTest {
         // 文字点击目标提取
         assertEquals(CommandRouting.Decision.TapText("抖音"), plan("打开抖音"))
         assertEquals(CommandRouting.Decision.TapText("抖音"), plan("点击抖音"))
+    }
+
+    @Test fun onlyACompleteBackspaceRequestMayDeleteOneCharacter() {
+        for (word in listOf("删除所有", "删除文件", "请帮我删除所有", "删除上一条消息", "删掉照片",
+                "删除五个文件", "请删除五个字", "删除五个吗", "一个字", "删除吗", "不要删除", "刚才已经删除了")) {
+            val match = requireNotNull(matcher.matchStrict(word)) { word }
+            assertEquals(word, "text_delete", match.action)
+            assertTrue(word, matcher.unsafeEditGuess(word, match))
+            assertEquals(word, CommandRouting.DictationContentDecision.InsertText(word),
+                CommandRouting.planDictationContent(word))
+        }
+        for (word in listOf("删除", "删掉", "删一个字", "退格", "回删", "删字", "往回删", "删除删除",
+                "请删除", "删除一下", "帮我退格", "删一个字。", "麻烦帮我删一个字", "请删除一个字")) {
+            val match = requireNotNull(matcher.matchStrict(word)) { word }
+            assertEquals(word, "text_delete", match.action)
+            assertFalse(word, matcher.unsafeEditGuess(word, match))
+        }
+        assertEquals(CommandRouting.Decision.DeleteCharacters(5),
+            CommandRouting.planCommand("删除五个", ctxLabels, matcher))
+        assertEquals(CommandRouting.Decision.TapText("删除文件"),
+            CommandRouting.planCommand("点击删除文件", ctxLabels, matcher))
+        assertFalse(matcher.unsafeEditGuess("请清空", requireNotNull(matcher.matchStrict("请清空"))))
+        val custom = CommandMatcher.fromJson(productionJson(), listOf("删除所有" to "text_delete"))
+        assertFalse(custom.unsafeEditGuess("删除所有", requireNotNull(custom.matchStrict("删除所有"))))
     }
 
     // ---------- 6. 同分歧义（M2 新语义：不许兜底重猜） ----------

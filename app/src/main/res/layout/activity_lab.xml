@@ -1,0 +1,22 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    style="@style/PageRoot">
+    <LinearLayout style="@style/PageHeader">
+        <ImageView android:id="@+id/btn_back" style="@style/HeaderBack"
+            android:contentDescription="@string/lab_back" />
+        <TextView style="@style/PageTitle" android:text="@string/lab_title" />
+        <TextView style="@style/PanelNote" android:layout_width="wrap_content"
+            android:layout_marginTop="0dp" android:layout_marginEnd="10dp" android:text="@string/lab_preview" />
+    </LinearLayout>
+    <View android:id="@+id/scroll_edge" style="@style/ScrollEdge" />
+    <ScrollView android:id="@+id/lab_scroll" style="@style/BodyScroll">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical" android:paddingStart="@dimen/surface_gutter"
+            android:paddingEnd="@dimen/surface_gutter" android:paddingTop="8dp" android:paddingBottom="42dp">
+            <TextView style="@style/LabNote" android:layout_marginTop="8dp"
+                android:layout_marginBottom="4dp" android:text="@string/lab_intro" />
+            <include android:id="@+id/lab_speech" layout="@layout/lab_card" />
+            <include android:id="@+id/lab_ai" layout="@layout/lab_card" />
+            <TextView style="@style/LabNote" android:text="@string/lab_footer" />
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

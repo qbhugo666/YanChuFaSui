@@ -17,7 +17,7 @@ class ShortcutMaintenanceTest {
         "SeekBar", FractionBox(.1,.2,.8,.3), window, false, range = true)
 
     // The Android store can only see a staged edit after apply(), as on a phone.
-    private class Preferences {
+    internal class Preferences {
         val data = mutableMapOf<String,String>()
         var writes = 0
         private inline fun <reified T> proxy(crossinline call: (String, Array<out Any?>) -> Any?): T =
@@ -41,7 +41,7 @@ class ShortcutMaintenanceTest {
             }
             return edit
         }
-        fun store() = ShortcutStore(proxy<SharedPreferences> { op, args ->
+        fun prefs() = proxy<SharedPreferences> { op, args ->
             when (op) {
                 "edit" -> editor()
                 "contains" -> args[0] in data
@@ -49,7 +49,84 @@ class ShortcutMaintenanceTest {
                 "getAll" -> data.toMap()
                 else -> error(op)
             }
-        }) { setOf("返回", "执行备用") }
+        }
+        fun store() = ShortcutStore(prefs()) { setOf("返回", "执行备用") }
+    }
+
+    @Test fun savedNavigationKeepsItsStrictModeAndOldTextTapsStayOrdinary() {
+        val step = ShortcutStep.Tap("发现", "app", navigation = true)
+        val value = VoiceShortcut("找朋友", "", "", listOf(step, tap))
+        val encoded = value.encode()
+        val rows = JSONObject(encoded).getJSONArray("steps")
+        assertEquals("navigation", rows.getJSONArray(0).getString(0))
+        assertEquals("tap", rows.getJSONArray(1).getString(0))
+        assertEquals(value, VoiceShortcut.decode(encoded))
+        assertNull(VoiceShortcut.decode(encoded.replace("发现", "图标")))
+        assertNull(VoiceShortcut.decode(encoded.replace("发现", "发送")))
+        val old = """{"name":"原口令","app":"","component":"","steps":[["tap","图标"]]}"""
+        assertEquals(listOf(ShortcutStep.Tap("图标")), VoiceShortcut.decode(old)?.steps)
+    }
+
+    @Test fun navigationNeedsExactlyOneApprovedNameInTheSameApp() {
+        val step = ShortcutStep.Tap("发现", "app", navigation = true)
+        val hit = LabNavigator.Target(4, "发现", 150, 200)
+        val screen = LabNavigator.Screen("page", "app", listOf(hit))
+        assertEquals(hit, step.navigationTarget(screen))
+        assertNull(step.copy(navigation = false).navigationTarget(screen))
+        assertNull(step.navigationTarget(screen.copy(packageName = "other")))
+        assertNull(step.navigationTarget(screen.copy(targets = listOf(hit, hit.copy(id = 5)))))
+        assertNull(step.navigationTarget(screen.copy(targets = listOf(hit.copy(label = "发现更多")))))
+        for (label in listOf("图标", "删除", "付款", "发现，按钮", "发现更多")) {
+            val target = screen.copy(targets = listOf(hit.copy(label = label)))
+            assertNull(step.copy(label = label).navigationTarget(target))
+        }
+    }
+
+    @Test fun slowNavigationWaitsForTheSamePageAndTargetAndNeverExtendsTheDeadline() {
+        val step = ShortcutStep.Tap("发现", "app", navigation = true)
+        val hit = LabNavigator.Target(4, "发现", 150, 200)
+        val page = LabNavigator.Screen("ready", "app", listOf(hit))
+        val gate = ShortcutStepGate(0)
+        fun tick(ms: Long, screen: LabNavigator.Screen?) = gate.observe(
+            screen?.let(step::navigationTarget)?.let { it.x to it.y }, ms, screen)
+        val wait = ShortcutStepGate.Decision.WAIT
+        assertEquals(wait, tick(100, null))
+        assertEquals(wait, tick(1_000, page.copy(targets = emptyList())))
+        assertEquals(wait, tick(5_000, page.copy(fingerprint = "loading")))
+        assertEquals(wait, tick(5_250, page))
+        assertEquals(wait, tick(5_500, null))
+        assertEquals(wait, tick(9_000, page))
+        assertEquals(ShortcutStepGate.Decision.READY, tick(9_250, page.copy()))
+        gate.dispatched()
+        assertEquals(ShortcutStepGate.Decision.IN_FLIGHT, tick(10_000, page))
+        assertEquals(ShortcutStepGate.Decision.TIMEOUT, tick(15_000, null))
+        val missing = ShortcutStepGate(0)
+        assertEquals(wait, missing.observe(null, 14_999))
+        assertEquals(ShortcutStepGate.Decision.TIMEOUT, missing.observe(null, 15_000))
+    }
+
+    @Test fun addingNavigationNeverOverwritesTheEditorOrReservedCommands() {
+        val prefs = Preferences()
+        val store = prefs.store()
+        val step = ShortcutStep.Tap("发现", "app", navigation = true)
+        val value = VoiceShortcut("看看朋友", "应用", "app/.Main", listOf(step, step.copy(label = "朋友圈")))
+        val draft = VoiceShortcut("看设置", "设置", app.component, listOf(tap))
+        store.draft = draft
+        assertNull(store.saveNavigation(value))
+        assertEquals(value, store.get(value.name))
+        assertEquals(draft, store.draft)
+        val before = prefs.data.toMap()
+        val writes = prefs.writes
+        for (name in listOf(value.name, draft.name, "执行", "返回", "备用", "暂停录制", "云端听写", "小助手", "停止任务"))
+            assertNotNull(name, store.saveNavigation(value.copy(name = name, steps = listOf(step))))
+        for (steps in listOf(emptyList(), listOf(tap), listOf(step.copy(label = "图标")),
+            listOf(step, step.copy(owner = "other")), listOf(step, app), List(25) { step }))
+            assertNotNull(store.saveNavigation(value.copy(name = "看朋友", steps = steps)))
+        assertNotNull(store.saveNavigation(value.copy(name = "看朋友", component = "other/.Main")))
+        assertEquals(before, prefs.data)
+        assertEquals(writes, prefs.writes)
+        assertNull(store.saveNavigation(value.copy(name = "从当前页", app = "", component = "")))
+        assertEquals(draft, store.draft)
     }
 
     @Test fun renameUpdatesSavedTriggerAndMatchingDraftTogetherWithoutLosingEdits() {
@@ -152,6 +229,22 @@ class ShortcutMaintenanceTest {
             nav.enter(source, null, true, false, 400)
             assertTrue(nav.enter("settings", settings, false, true, 420).opened)
         }
+    }
+
+    @Test fun foregroundResultsIncludeManualHomeAndRepeatedLaunchesOnce() {
+        val nav = ShortcutNavigation()
+        val path = listOf("home", "settings", "settings", "home", "home", "gallery", "home", "settings")
+        val recorded = path.mapIndexedNotNull { i, pkg ->
+            val home = pkg == "home"
+            val result = nav.enter(pkg, null, home, !home, i.toLong(), isHome = home)
+            when { result.home -> "HOME"; result.opened -> pkg; else -> null }
+        }
+        assertEquals(listOf("settings", "HOME", "gallery", "HOME", "settings"), recorded)
+        nav.launched("home", 20)
+        assertFalse(nav.enter("home", null, true, false, 22, isHome = true).home)
+        nav.enter("gallery", null, false, true, 23)
+        nav.acted("gallery", 24, back = true)
+        assertFalse(nav.enter("home", null, true, false, 26, isHome = true).home)
     }
 
     @Test fun replaceOnlyCurrentLauncherStepsWithPortableLaunch() {

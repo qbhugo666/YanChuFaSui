@@ -6,39 +6,28 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.graphics.text.LineBreaker
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.transition.ChangeBounds
-import android.transition.TransitionManager
-import android.util.TypedValue
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/**
- * iOS 灵动岛式顶部胶囊（v0.29.0 全量重写）。
- *
- * 第一性原理：一个视图、一个状态机、一种过渡。
- *  · 形状：GradientDrawable 超大圆角由系统钳制——任何尺寸恒为胶囊，「变直」在代码上不存在路径
- *  · 状态：四态（聆听/命令文字/预警/错误），每次更新恰好落入一态，路由即全部逻辑
- *  · 过渡：全类唯一机制 = ChangeBounds 延迟过渡（先挂过渡、后改内容），尺寸连续、圆角恒圆
- *  · 声波：仅聆听态绘制，高度=麦克风实时振幅（30fps 上限，会话外零开销）；有声音才有波浪
- *
- * 文本前缀（🎤⚡✅⚠️😴🔵）由 VoiceService 的既有合同产生，路由表负责翻译成四态。
- */
-class IslandBar(private val context: Context) {
-
-    companion object {
-        private const val COLOR_BLUE = 0xFF0A84FF.toInt()
-        private const val COLOR_AMBER = 0xFFFF9F0A.toInt()
-        private const val COLOR_RED = 0xFFFF453A.toInt()
-        private const val WARN_REVERT_MS = 2200L
-        private val TEXT_PREFIXES = listOf("⚠️", "😴", "✅", "⚡", "🎤", "🔵")
-    }
-
+/** 顶部胶囊。声波与结果共用位置，窗口始终不接管触摸。 */
+class IslandBar(private val context: Context, private val restoreStatus: () -> Unit) {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val feedback = CapsuleFeedback()
+    private var active = false
+    private var disposed = false
+
+    private fun onMain(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) action() else mainHandler.post(action)
+    }
 
     private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density + 0.5f).toInt()
 
@@ -49,45 +38,70 @@ class IslandBar(private val context: Context) {
 
     private val pillView: LinearLayout
     private val pillText: TextView
-    private val micView: MicIconView
+    internal companion object { const val WINDOW_TITLE = "言出法随 · 聆听胶囊" }
+    private val meter: LinearLayout
     private val waveView: WaveView
+    private val compactWidth: Int
+    private val compactHeight: Int
+    private var showingWave = false
+    private var compact = true
     private val pillBg = GradientDrawable()
+    private var shownColor = CapsuleFeedback.Tone.BLUE
+    private val blue = intArrayOf(0xFF266EEB.toInt(), 0xFF1E5ED8.toInt())
+    private val amber = intArrayOf(0xFFB06009.toInt(), 0xFFA45207.toInt())
+    private val red = intArrayOf(0xFFD53B42.toInt(), 0xFFBE3439.toInt())
 
     init {
-        micView = MicIconView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
-        }
-        waveView = WaveView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(22), dp(18)).apply {
-                marginStart = dp(6)
-            }
+        waveView = WaveView(context)
+        meter = LinearLayout(context).apply {
+            gravity = Gravity.CENTER
+            addView(MicIconView(context), dp(18), dp(18))
+            addView(waveView, LinearLayout.LayoutParams(dp(30), dp(22)).apply { marginStart = dp(6) })
         }
         pillText = TextView(context).apply {
             setTextColor(Color.WHITE)
             textSize = 14f
-            visibility = View.GONE
-            maxLines = 1
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            alpha = 0f
+            visibility = View.INVISIBLE
+            if (Build.VERSION.SDK_INT >= 29) breakStrategy = LineBreaker.BREAK_STRATEGY_BALANCED
             ellipsize = android.text.TextUtils.TruncateAt.END
-            maxWidth = (context.resources.displayMetrics.widthPixels * 0.7f).toInt()
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = dp(6) }
+        }
+        // 2026-12-23 按四个汉字预留位置，常用口令与原来 82 dp 的聆听胶囊等宽。
+        // 字号跟随系统。只给确实放不下的提示和助手答复换行，不做逐帧窗口缩放。
+        compactWidth = maxOf(dp(58), kotlin.math.ceil(pillText.paint.measureText("向右滑动")).toInt() + dp(2))
+        compactHeight = maxOf(dp(22), pillText.lineHeight + dp(2))
+        val slot = FrameLayout(context).apply {
+            addView(meter, FrameLayout.LayoutParams(compactWidth, compactHeight, Gravity.CENTER))
+            addView(pillText, FrameLayout.LayoutParams(compactWidth, compactHeight, Gravity.CENTER))
         }
         pillView = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            addView(micView)
-            addView(waveView)
-            addView(pillText)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(34)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            dividerDrawable = GradientDrawable().apply {
+                setColor(Color.TRANSPARENT)
+                setSize(dp(6), 1)
+            }
+            showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+            TestAudio.attachIndicator(this)
+            addView(slot, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             pillBg.apply {
                 shape = GradientDrawable.RECTANGLE
-                // 超大圆角由系统钳制为高度一半 → 恒为胶囊
                 cornerRadius = dp(100).toFloat()
-                setColor(COLOR_BLUE)
+                orientation = GradientDrawable.Orientation.TL_BR
+                colors = blue
+                setStroke(1, 0x38FFFFFF)
             }
             background = pillBg
+            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                val radius = dp(if (!compact && pillText.lineCount > 1) 17 else 100).toFloat()
+                if (pillBg.cornerRadius != radius) pillBg.cornerRadius = radius
+            }
         }
         root.addView(pillView)
     }
@@ -104,64 +118,101 @@ class IslandBar(private val context: Context) {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            title = WINDOW_TITLE
             y = statusBarHeight + dp(2)
         }
 
-    /** 旧 updateBar 合同的路由：每次调用恰好映射到四态之一 */
-    fun update(text: String) {
-        mainHandler.post {
-            val clean = stripPrefix(text)
-            when {
-                clean.contains("无障碍已关闭") ->
-                    applyState(COLOR_RED, clean, listening = false, transientWarn = false)
-                text.startsWith("😴") || text.startsWith("⚠️") ->
-                    applyState(COLOR_AMBER, clean, listening = false, transientWarn = isTransientWarn(text))
-                clean.contains("正在聆听") ->
-                    applyState(COLOR_BLUE, null, listening = true, transientWarn = false)
-                else ->
-                    applyState(COLOR_BLUE, clean, listening = true, transientWarn = false)
+    fun showVoiceLevel(level: Float) = waveView.offer(level)
+
+    internal fun update(text: String?, persistent: Boolean = false,
+                        tone: CapsuleFeedback.Tone = CapsuleFeedback.Tone.BLUE) = onMain {
+        if (!active) return@onMain
+        display(feedback.present(text, persistent, SystemClock.uptimeMillis(), tone))
+    }
+
+    internal fun assistantMessage(text: String, question: Boolean) = onMain {
+        if (!active) return@onMain
+        display(feedback.assistantMessage(text, question, SystemClock.uptimeMillis()))
+    }
+
+    private fun display(frame: CapsuleFeedback.Frame?) {
+        if (frame == null) return
+        mainHandler.removeCallbacks(revertRunnable)
+        applyState(frame)
+        if (frame.holdMs > 0L) mainHandler.postDelayed(revertRunnable, frame.holdMs)
+    }
+
+    private fun applyState(frame: CapsuleFeedback.Frame) {
+        val text = frame.text
+        val short = text == null || (text.length <= 12 && '\n' !in text &&
+            pillText.paint.measureText(text) <= compactWidth)
+        val fade = compact && short && frame.tone == CapsuleFeedback.Tone.BLUE &&
+            shownColor == CapsuleFeedback.Tone.BLUE && root.isShown && root.isLaidOut && motionEnabled()
+        if (shownColor != frame.tone) {
+            shownColor = frame.tone
+            pillBg.colors = when (frame.tone) {
+                CapsuleFeedback.Tone.RED -> red
+                CapsuleFeedback.Tone.AMBER -> amber
+                else -> blue
             }
         }
-    }
-
-    private fun isTransientWarn(text: String): Boolean =
-        text.contains("没有编号") || text.contains("已到最小格") || text.contains("重复最多")
-
-    private fun stripPrefix(text: String): String {
-        for (p in TEXT_PREFIXES) if (text.startsWith(p)) return text.removePrefix(p).trim()
-        return text
-    }
-
-    /**
-     * 唯一的状态应用函数：先挂过渡、后改内容。
-     * transientWarn=true 时 WARN_REVERT_MS 后自动回到聆听态（防御性：即使 VoiceService 侧
-     * 没有安排复位，警告色也不会卡住）。
-     *
-     * v0.29.1：尺寸变化不做任何动画，交给布局系统一帧完成自然拉伸——
-     * 实测一切过渡动画（scaleX/ChangeBounds）都会产生中间畸变，全部移除。
-     */
-    private fun applyState(color: Int, text: String?, listening: Boolean, transientWarn: Boolean) {
-        if (transientWarn) {
-            mainHandler.removeCallbacks(revertRunnable)
-            mainHandler.postDelayed(revertRunnable, WARN_REVERT_MS)
+        if (short != compact) {
+            compact = short
+            val p = pillText.layoutParams
+            p.width = if (short) compactWidth else FrameLayout.LayoutParams.WRAP_CONTENT
+            p.height = if (short) compactHeight else FrameLayout.LayoutParams.WRAP_CONTENT
+            pillText.layoutParams = p
         }
-        // 文字显示时把声波视图从布局中收起（visibility=GONE 释放宽度）——
-        // 只停绘制不收视图的话，声波的空位会在胶囊中间留出一大块间隔
-        val showText = text != null
-        waveView.visibility = if (showText) View.GONE else View.VISIBLE
-        pillBg.setColor(color)
-        if (showText) {
-            pillText.text = text
-            pillText.visibility = View.VISIBLE
+        if (text != null) {
+            val lines = if (short) 1 else maxOf(2, frame.maxLines)
+            if (!short) pillText.maxWidth = (context.resources.displayMetrics.widthPixels * .70f).toInt()
+            if (pillText.maxLines != lines) pillText.maxLines = lines
+            if (pillText.text != text) pillText.text = text
+        }
+        // 连续动作直接替换文字并重新计时，不闪回声波，不排队播放旧命令。
+        if (showingWave == frame.showWave && fade) return
+        showingWave = frame.showWave
+        meter.animate().cancel()
+        pillText.animate().cancel()
+        val incoming = if (showingWave) meter else pillText
+        val outgoing = if (showingWave) pillText else meter
+        incoming.visibility = View.VISIBLE
+        if (showingWave) waveView.setListening(true)
+        fun finishSwap() {
+            outgoing.visibility = View.INVISIBLE
+            if (!showingWave) waveView.setListening(false)
+        }
+        if (fade) {
+            outgoing.animate().alpha(0f).setDuration(80L).withEndAction { finishSwap() }.start()
+            incoming.animate().alpha(1f).setDuration(125L).start()
         } else {
-            pillText.visibility = View.GONE
+            incoming.alpha = 1f
+            outgoing.alpha = 0f
+            finishSwap()
         }
-        waveView.setTextShown(showText)
-        waveView.setListening(listening && !showText)
     }
 
     private val revertRunnable = Runnable {
-        applyState(COLOR_BLUE, null, listening = true, transientWarn = false)
+        if (active) {
+            feedback.reset()
+            restoreStatus()
+        }
+    }
+
+    private fun stopFeedback() {
+        active = false
+        mainHandler.removeCallbacks(revertRunnable)
+        feedback.reset()
+        waveView.setListening(false)
+        showingWave = false
+        meter.animate().cancel()
+        pillText.animate().cancel()
+    }
+
+    fun dispose() {
+        disposed = true
+        stopFeedback()
+        mainHandler.removeCallbacksAndMessages(null)
     }
 
     /** 悬浮窗参数引用（addView 时由宿主回填）：供运行中挂/摘 KEEP_SCREEN_ON 用 */
@@ -191,16 +242,23 @@ class IslandBar(private val context: Context) {
 
     /** 显示浮层（会话开始）：淡入 */
     fun show() {
-        mainHandler.post {
+        onMain {
+            if (disposed || active) return@onMain
+            active = true
+            update(null, persistent = true)
+            root.animate().cancel()
             root.visibility = View.VISIBLE
             root.alpha = 0f
-            root.animate().alpha(1f).setDuration(200L).start()
+            root.animate().alpha(1f).setDuration(180L)
+                .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
         }
     }
 
     /** 隐藏浮层（会话结束）：淡出后收起 */
     fun hide() {
-        mainHandler.post {
+        onMain {
+            if (!active) return@onMain
+            stopFeedback()
             root.animate().cancel()
             root.animate()
                 .alpha(0f)

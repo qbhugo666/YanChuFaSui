@@ -1,0 +1,32 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:background="@drawable/bg_dialog">
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1" android:scrollbars="none">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical" android:paddingStart="20dp" android:paddingEnd="20dp">
+            <TextView style="@style/PanelTitle" android:text="@string/lab_memory" />
+            <TextView style="@style/PanelNote" android:text="@string/lab_memory_guide"
+                android:lineSpacingExtra="3dp" />
+            <LinearLayout android:id="@+id/lab_memories" android:orientation="vertical"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="8dp" android:layout_marginBottom="8dp" />
+            <View style="@style/PanelDivider" />
+            <TextView style="@style/PanelTitle" android:text="@string/lab_usage" />
+            <TextView android:id="@+id/lab_usage_value" style="@style/PanelNote"
+                android:textColor="@color/text_body" android:textSize="16sp"
+                android:lineSpacingExtra="4dp" android:accessibilityLiveRegion="polite" />
+            <TextView style="@style/PanelNote" android:text="@string/lab_usage_guide"
+                android:lineSpacingExtra="3dp" />
+        </LinearLayout>
+    </ScrollView>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical" android:layout_margin="16dp">
+        <Button android:id="@+id/lab_usage_reset" style="@style/LabKeyAction"
+            android:background="@drawable/btn_round_gray" android:textColor="@color/text_primary"
+            android:text="@string/lab_reset" />
+        <Button android:id="@+id/lab_memory_done" style="@style/LabKeyAction"
+            android:layout_marginStart="10dp" android:background="@drawable/btn_round_blue"
+            android:text="@string/lab_done" android:textColor="@android:color/white" />
+    </LinearLayout>
+</LinearLayout>

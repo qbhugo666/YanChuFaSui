@@ -98,8 +98,9 @@ class SpeechAuditReplayTest {
                 .put("candidate_is_diagnostics_only", true)
             summaries.put(summary)
             if (isNav) { assertEquals(144, positive); assertEquals(140, currentCorrect); assertEquals(7, nonNavDispatchedNav) }
-            if (name == "number_known_development") { assertEquals(792, positive); assertEquals(411, offCorrect) }
-            if (name == "number_analysed_batch") { assertEquals(60, positive); assertEquals(42, currentCorrect) }
+            // NumberOverrideSafetyTest 逐条核对冻结旧值及变化，含「点击是」不再猜 10 的一次损失。
+            if (name == "number_known_development") { assertEquals(792, positive); assertEquals(431, offCorrect) }
+            if (name == "number_analysed_batch") { assertEquals(60, positive); assertEquals(43, currentCorrect) }
         }
         out.resolve("summary.json").writeText(JSONObject().put("schema", SpeechAudit.SCHEMA)
             .put("candidate_has_new_adoption", false).put("datasets", summaries).toString(2), Charsets.UTF_8)

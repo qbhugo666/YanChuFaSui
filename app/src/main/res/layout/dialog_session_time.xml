@@ -41,7 +41,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:textColor="@color/session_tint_text"
-                    android:textSize="27sp"
+                    android:textSize="23sp"
                     android:textStyle="bold" />
 
                 <LinearLayout
@@ -101,7 +101,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp"
         android:padding="12dp"
-        android:text="选得越长，麦克风可能连续使用更久。需要腾出麦克风时，可以说「退出」或锁屏。"
+        android:text="@string/session_time_notice"
         android:textColor="@color/session_notice_text"
         android:textSize="14sp"
         android:accessibilityLiveRegion="polite"
@@ -114,6 +114,7 @@
         android:orientation="horizontal">
 
         <TextView
+            android:stateListAnimator="@animator/press_button"
             android:id="@+id/btn_session_cancel"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
@@ -129,6 +130,7 @@
             android:focusable="true" />
 
         <TextView
+            android:stateListAnimator="@animator/press_button"
             android:id="@+id/btn_session_save"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
