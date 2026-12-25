@@ -18,6 +18,8 @@
 
 **YanChuFaSui (言出法随)** is an open-source Android app for people who find touch controls difficult. Use your voice to scroll, reply to messages and switch apps. **Speak the commands in Chinese.** The English translations explain what each phrase does.
 
+I write about using voice control in daily life and building YanChuFaSui on [X (@qb2003qb)](https://x.com/qb2003qb).
+
 ## Get started
 
 1. **Install** the [Android APK](https://github.com/qbhugo666/YanChuFaSui/releases/latest) on a phone running Android 7.0 or later.

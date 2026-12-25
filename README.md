@@ -18,6 +18,8 @@
 
 **言出法随** 是一款开源的 Android 中文语音控制工具。手部操作不便时，你可以用声音翻页、回消息、切换应用。
 
+我在 [X（@qb2003qb）](https://x.com/qb2003qb) 上记录自己用声音操作手机的日常，也分享开发言出法随的故事。
+
 ## 开始使用
 
 1. **安装**　下载并安装 [APK](https://github.com/qbhugo666/YanChuFaSui/releases/latest)，需要 Android 7.0 或更高版本。
