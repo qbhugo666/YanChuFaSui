@@ -13,18 +13,16 @@
 </p>
 
 <p align="center">
-  <a href="#get-started">Get started</a> · <a href="#common-commands">Commands</a> · <a href="#labs">Labs</a> · <a href="https://github.com/qbhugo666/YanChuFaSui/issues">Feedback</a> · <a href="README.md">简体中文</a>
+  <a href="#get-started">Get started</a> · <a href="#common-commands">Commands</a> · <a href="#labs">Labs</a> · <a href="https://github.com/qbhugo666/YanChuFaSui/issues">Feedback</a> · <a href="https://x.com/qb2003qb" title="Read the developer’s notes on X">Dev log</a> · <a href="README.md">简体中文</a>
 </p>
 
-**YanChuFaSui (言出法随)** is an open-source Android app for people who find touch controls difficult. Use your voice to scroll, reply to messages and switch apps. **Speak the commands in Chinese.** The English translations explain what each phrase does.
-
-I write about using voice control in daily life and building YanChuFaSui on [X (@qb2003qb)](https://x.com/qb2003qb).
+**YanChuFaSui (言出法随)** is an open-source Android app for hands-free voice control in Chinese. You can scroll, reply to messages, switch apps and dictate text offline.
 
 ## Get started
 
 1. **Install** the [Android APK](https://github.com/qbhugo666/YanChuFaSui/releases/latest) on a phone running Android 7.0 or later.
-2. **Enable voice control.** Allow microphone access and turn on the 言出法随 accessibility service. Return to the app. If you don’t see 「正在聆听」 (listening), tap 「开始控制」 (start control).
-3. **Try a tap.** Say 「显示编号」 (show numbers). If the icon you want is labeled **3**, say **「点击三」** (tap three).
+2. **Enable voice control.** Allow microphone access and turn on 言出法随 in Android’s Accessibility settings. Return to the app. If you don’t see 「正在聆听」 (listening), tap 「开始控制」 (start control).
+3. **Try a tap.** Speak the Chinese phrases. The English translations explain what each command does. Say 「显示编号」 (show numbers). If your target is labeled **3**, say **「点击三」** (tap three).
 
 <p>
   <picture>
