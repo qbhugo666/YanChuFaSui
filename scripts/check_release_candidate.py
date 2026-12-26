@@ -13,7 +13,11 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "app/build/outputs/apk/release"
-REQUIRED = ("LabMenuMemory", "LabMenuJourney", "LabSettingsMenus")
+REQUIRED = (
+    "LabMenuMemory", "LabMenuJourney", "LabSettingsMenus",
+    "CapsuleCapture", "IslandBar$CapsuleRow", "CapsuleWave",
+    "EndpointInput", "CommandMatcher$PinyinQuery",
+)
 DEBUG_ONLY = ("TestAudioSink", "WavJournal")
 
 

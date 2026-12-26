@@ -6,11 +6,11 @@
 - [查看页面源码](publish-ready/index.html)
 - [查看 GitHub 正式版](https://github.com/qbhugo666/YanChuFaSui/releases/latest)
 
-## v0.59.21 正式版
+## v0.59.22 正式版
 
-2026 年 12 月 26 日 · versionCode 187 · Android 7.0 及以上 · 安装包约 263 MB
+2026 年 12 月 27 日 · versionCode 188 · Android 7.0 及以上 · 安装包约 263 MB
 
-介绍页的下载按钮指向 [VoiceControl-v0.59.21.apk](https://github.com/qbhugo666/YanChuFaSui/releases/download/v0.59.21/VoiceControl-v0.59.21.apk)。安装包内置离线语音模型。日常指令和听写默认在手机上完成。页面的「查看隐私说明」列出了实验室两项可选服务的数据用途和关闭方法。
+介绍页的下载按钮指向 [VoiceControl-v0.59.22.apk](https://github.com/qbhugo666/YanChuFaSui/releases/download/v0.59.22/VoiceControl-v0.59.22.apk)。安装包内置离线语音模型。日常指令和听写默认在手机上完成。页面的「查看隐私说明」列出了实验室两项可选服务的数据用途和关闭方法。
 
 ## 网站文件
 

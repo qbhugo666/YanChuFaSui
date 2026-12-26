@@ -1,5 +1,6 @@
 package com.voicecontrol.app
 
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sqrt
 
@@ -37,11 +38,28 @@ internal class CapsuleWave {
     private val times = LongArray(levels.size) { -1L }
     private var newest = 0
     private var previousMs = -1L
+    /** 同一个值驱动底板宽度和两侧声波，避免两套动画互相追赶。 */
+    var spread = 0f
+        private set
+
+    private fun smooth(x: Float): Float {
+        val t = x.coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    // 中间五条始终保留，外侧两对依次显现和隐去。
+    fun presence(index: Int): Float = when (abs(index - bars.size / 2)) {
+        4 -> smooth((spread - .36f) / .64f)
+        3 -> smooth((spread - .04f) / .62f)
+        else -> 1f
+    }
 
     fun reset() {
         bars.fill(0f)
         times.fill(-1L)
         levels.fill(0f)
+        spread = 0f
+        newest = 0
         previousMs = -1L
     }
 
@@ -65,7 +83,12 @@ internal class CapsuleWave {
             times[newest] = sampledAt
             levels[newest] = level.coerceIn(0f, 1f)
         }
-        var moving = false
+        // 轻声仍能推动中间五条。说话时较快展开，字与字之间缓慢回收。
+        val width = smooth((inputAt(now, 0) - .30f) / .32f)
+        val tauMs = if (width > spread) 48f else 105f
+        spread = width + (spread - width) * exp(-dt.toFloat() / tauMs)
+        if (abs(spread - width) < .005f) spread = width
+        var moving = spread > 0f
         for (i in bars.indices) {
             val target = inputAt(now, delay[i]) * peaks[i]
             val tau = if (target > bars[i]) attack[i] else release[i]

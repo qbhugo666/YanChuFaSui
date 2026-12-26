@@ -112,6 +112,7 @@ internal object CommandReplay {
         while (true) {
             when (val op = input.read()) {
                 -1 -> return
+                7 -> EndpointReplay.prepare(input, output, level, playing)
                 0 -> { window.reset(); timeline.reset(); pending = null }
                 1 -> {
                     val flags = input.readUnsignedByte()

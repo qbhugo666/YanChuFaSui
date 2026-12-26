@@ -59,6 +59,26 @@ def classpath():
             "com.belerweb/pinyin4j/2.5.0", "org.json/json/20240303")]]))
 
 
+def endpoint_input(writer, reader, samples, frame):
+    """Production Kotlin owns the silence decision. Only VAD may see its modified blocks."""
+    if frame != 320:
+        return samples
+    writer.write(struct.pack(">Bi", 7, len(samples)) + samples.astype(">f").tobytes())
+    writer.flush()
+    data = reader.read(len(samples) * 4)
+    if len(data) != len(samples) * 4:
+        raise RuntimeError("Missing endpoint input. Recompile :app:compileDebugUnitTestKotlin.")
+    return np.frombuffer(data, ">f").astype("f")
+
+
+def original_segment(segment, detector, samples):
+    start, cut = segment.start, segment.samples
+    end = start + len(cut)
+    if start < 0 or end > len(samples) or not np.array_equal(detector[start:end], cut):
+        raise AssertionError("VAD offset does not match the continuous recording")
+    return start, samples[start:end]
+
+
 class Replay:
     def __init__(self, proc, room=False):
         self.stdin, self.stdout = proc.stdin, proc.stdout
@@ -164,7 +184,7 @@ class Replay:
     def times(self):
         return [at for at, _ in self.events]
 
-    def run_pcm(self, samples, end_ms=0):
+    def run_pcm(self, samples, end_ms=0, *, baseline=False):
         """Replay already filtered 16 kHz samples without applying the phone gain twice."""
         # One row per observation. A filtered filler also owns its timestamp.
         self.events = []
@@ -172,8 +192,10 @@ class Replay:
         check = sh.VoiceActivityDetector(self.cfg, buffer_size_in_seconds=15)
         self.stdin.write(b"\0")
         original, enhanced = [], []
+        detector = samples if baseline else endpoint_input(self.stdin, self.stdout, samples, self.frame)
+        blocks = detector.reshape(-1, self.frame)
         for index, frame in enumerate(samples.reshape(-1, self.frame)):
-            vad.accept_waveform(frame)
+            vad.accept_waveform(blocks[index])
             flags = int(not vad.empty()) + 2 * int(vad.is_speech_detected())
             self.stdin.write(bytes((1, flags)) + frame.astype(">f").tobytes())
             self.stdin.flush()
@@ -184,8 +206,8 @@ class Replay:
                 primary_size = 0
                 primary = None
                 if not vad.empty():
-                    segment = vad.front.samples
-                    primary = (vad.front.start, segment)
+                    primary = original_segment(vad.front, detector, samples)
+                    segment = primary[1]
                     primary_size = len(segment)
                     base = self.decode(segment)
                     vad.pop()
@@ -269,6 +291,41 @@ def check_ambient(engine, levels):
         raise AssertionError(actions)
 
 
+def check_gated_silence(engine):
+    """Reproduce a mic alternating between faint noise and all-zero blocks.
+
+    Do not flush the VAD or append an artificial finishing event. A stuck
+    detector must fail even if the transcript after a manual flush is right.
+    """
+    cases = {"向上滑动": "swipe_up", "显示数字": "show_labels",
+             "删除两个": "delete_chars:2", "返回": "go_back"}
+    # A 60 ms burst at a few PCM steps, then 140 ms of digital silence.
+    noise = np.random.default_rng(9).integers(-6, 7, (280, 320)).astype("f") / 32768
+    noise[np.arange(280) % 10 >= 3] = 0
+
+    def run(voice):
+        pcm = noise.flatten()
+        pcm[32000:32000 + len(voice)] += voice
+        samples = lfilter([.962, -.962], [1, -.962], pcm * engine.gain).astype("f")
+        return engine.run_pcm(samples, 2000 + len(voice) // 16)[1]
+
+    if run(np.zeros(0, dtype="f")) != "-":
+        raise AssertionError("A silent mic opening and closing triggered an action")
+    delays = []
+    for word, speech in zip(cases, speak(cases), strict=True):
+        audio = np.pad(speech, (0, -len(speech) % 320))
+        envelope = np.sqrt((audio.reshape(-1, 320)**2).mean(axis=1))
+        peak = np.max(abs(audio))
+        active = np.flatnonzero(envelope > peak * .012)
+        clip = audio[active[0]*320:(active[-1]+1)*320] * .12 / peak
+        action = run(clip)
+        ends = [at for at in engine.times if at >= 0]
+        if action != cases[word] or len(ends) != 1 or not 0 < ends[0] <= 800:
+            raise AssertionError(("Gated mic endpoint", word, action, ends))
+        delays.extend(ends)
+    print("Gated mic: silence ignored, single actions", len(delays), "max endpoint ms", max(delays))
+
+
 def varied_samples(engine, sequence, levels, rate):
     """One uninterrupted stream per pair. No detector reset between loud and soft commands."""
     prompts = {"重复一次": "repeat:1", "再来一次": "repeat:1", "重复三次": "repeat:3",
@@ -314,6 +371,7 @@ def main():
     mode.add_argument("--labels", action="store_true", help="Check tap vs hold with 40 numbered buttons")
     mode.add_argument("--fillers", action="store_true", help="Test isolated filler filtering with fixed transcripts")
     mode.add_argument("--ambient", action="store_true", help="Check six types of background noise with numbered controls")
+    mode.add_argument("--gated-silence", action="store_true", help="Test delayed endpoints on an intermittently muted mic")
     mode.add_argument("--repeat", action="store_true", help="Numbered screen just after a successful swipe")
     mode.add_argument("--repeat-negatives", action="store_true", help="Conversation and refusals after a swipe")
     mode.add_argument("--offsets", action="store_true", help="Shift speech by 0/20/40/60/80 ms within the capture block")
@@ -398,7 +456,7 @@ def main():
             "充值": "-",
             "重置密码": "-",
         }
-    if not (args.fillers or args.ambient or args.sequence or args.offsets):
+    if not (args.fillers or args.ambient or args.gated_silence or args.sequence or args.offsets):
         print(f"{sh.__version__}, {len(words)} phrases, {len(set(words.values()))} actions", flush=True)
     java = str(Path(os.environ["JAVA_HOME"]) / "bin/java") if "JAVA_HOME" in os.environ else "java"
     params = ["--grid"] if args.grid else ["--labels"] if args.labels or args.ambient else []
@@ -406,16 +464,18 @@ def main():
         params = ["6"]
     if args.editing:
         params = ["--final-reminder"]
-    if args.repeat or args.repeat_negatives or args.ambient or args.sequence or args.offsets or args.conversation:
+    if args.repeat or args.repeat_negatives or args.ambient or args.gated_silence or args.sequence or args.offsets or args.conversation:
         params = ["--labels", "--after-swipe"]
     if args.playback:
         params.append("--playback")
     with subprocess.Popen([java, "-cp", classpath(), "com.voicecontrol.app.CommandReplay", str(args.level), *params],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=ROOT) as p:
         engine = Replay(p, args.room)
-        if args.fillers or args.ambient:
+        if args.fillers or args.ambient or args.gated_silence:
             if args.fillers:
                 check_fillers(engine)
+            elif args.gated_silence:
+                check_gated_silence(engine)
             else:
                 check_ambient(engine, args.db)
             p.stdin.close()

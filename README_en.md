@@ -1,9 +1,13 @@
 <p align="center">
   <picture>
-    <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="docs/readme/hero-mobile-dark.webp">
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/hero-dark.webp">
-    <source media="(max-width: 640px)" srcset="docs/readme/hero-mobile.webp">
-    <img src="docs/readme/hero.webp" width="100%" alt="YanChuFaSui lets you control Android offline with spoken Chinese">
+    <source media="(max-width: 640px) and (prefers-color-scheme: dark) and (prefers-reduced-motion: reduce)" srcset="docs/readme/hero-mobile-dark.webp">
+    <source media="(max-width: 640px) and (prefers-reduced-motion: reduce)" srcset="docs/readme/hero-mobile.webp">
+    <source media="(prefers-color-scheme: dark) and (prefers-reduced-motion: reduce)" srcset="docs/readme/hero-dark.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/readme/hero.webp">
+    <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="docs/readme/motion/hero-mobile-dark.webp">
+    <source media="(max-width: 640px)" srcset="docs/readme/motion/hero-mobile.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/motion/hero-dark.webp">
+    <img src="docs/readme/motion/hero.webp" width="100%" alt="YanChuFaSui controls Android with spoken Chinese. Say “点击设置” to open Settings and “返回” to go back.">
   </picture>
 </p>
 
@@ -18,6 +22,8 @@
 
 **YanChuFaSui (言出法随)** is an open-source Android app for hands-free voice control in Chinese. You can scroll, reply to messages, switch apps and dictate text offline.
 
+[Download the 29-second demo (MP4)](docs/readme/motion/overview.mp4?raw=true) · The animations illustrate the controls. See **Get started** for recordings from a real phone.
+
 ## Get started
 
 1. **Install** the [Android APK](https://github.com/qbhugo666/YanChuFaSui/releases/latest) on a phone running Android 7.0 or later.
@@ -26,8 +32,12 @@
 
 <p>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/controls-dark.webp">
-    <img src="docs/readme/controls.webp" width="100%" alt="Tap the app labeled 3 by voice, make the grid denser to reach a smaller target, or lower slider 5 by one step.">
+    <source media="(prefers-color-scheme: dark) and (prefers-reduced-motion: reduce)" srcset="docs/readme/controls-dark.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/readme/controls.webp">
+    <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="docs/readme/motion/controls-mobile-dark.webp">
+    <source media="(max-width: 640px)" srcset="docs/readme/motion/controls-mobile.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/motion/controls-dark.webp">
+    <img src="docs/readme/motion/controls.webp" width="100%" alt="Say “点击三” to open app 3, “网格密一点” to switch from 12 cells to 40, or “降低五” to lower slider 5. “重复两次” lowers it two more steps.">
   </picture>
 </p>
 
@@ -36,15 +46,15 @@
 - **Finish.** Say 「隐藏」 to hide the numbers or grid. Say 「退出」 to stop listening.
 
 <details>
-<summary><strong>Watch the demos · Numbered taps, grid, dictation and sensitivity</strong></summary>
+<summary><strong>Phone recordings · Numbered taps, grid, dictation and sensitivity</strong></summary>
 
 These recordings show an earlier version. Some screens look different today.
 
 <table>
-<tr><td align="center" width="50%"><strong>Tap by number</strong><br><br><img src="website/publish-ready/assets/hero-home-demo.webp" width="230" alt="Show numbers on the home screen and open YanChuFaSui by saying tap three"></td>
-<td align="center" width="50%"><strong>Narrow the grid</strong><br><br><img src="website/publish-ready/assets/grid-targeting.webp" width="230" alt="Choose smaller grid cells and tap the target"></td></tr>
-<tr><td align="center"><strong>Dictate and edit</strong><br><br><img src="website/publish-ready/assets/voice-input-demo.webp" width="230" alt="Dictate a message and replace a phrase with a synonym"></td>
-<td align="center"><strong>Adjust sensitivity</strong><br><br><img src="website/publish-ready/assets/sensitivity-demo.webp" width="290" alt="Adjust speech recognition sensitivity in Settings"></td></tr>
+<tr><td align="center" width="50%"><strong>Tap by number</strong><br><br><picture><source media="(prefers-reduced-motion: reduce)" srcset="website/publish-ready/assets/hero-home-demo-poster.jpg"><img src="website/publish-ready/assets/hero-home-demo.webp" width="230" alt="Show numbers on the home screen and open YanChuFaSui by saying tap three"></picture></td>
+<td align="center" width="50%"><strong>Narrow the grid</strong><br><br><picture><source media="(prefers-reduced-motion: reduce)" srcset="website/publish-ready/assets/grid-targeting-poster.jpg"><img src="website/publish-ready/assets/grid-targeting.webp" width="230" alt="Choose smaller grid cells and tap the target"></picture></td></tr>
+<tr><td align="center"><strong>Dictate and edit</strong><br><br><picture><source media="(prefers-reduced-motion: reduce)" srcset="website/publish-ready/assets/voice-input-demo-poster.jpg"><img src="website/publish-ready/assets/voice-input-demo.webp" width="230" alt="Dictate a message and replace a phrase with a synonym"></picture></td>
+<td align="center"><strong>Adjust sensitivity</strong><br><br><picture><source media="(prefers-reduced-motion: reduce)" srcset="website/publish-ready/assets/sensitivity-demo-poster.jpg"><img src="website/publish-ready/assets/sensitivity-demo.webp" width="290" alt="Adjust speech recognition sensitivity in Settings"></picture></td></tr>
 </table>
 
 </details>
@@ -52,10 +62,10 @@ These recordings show an earlier version. Some screens look different today.
 <details>
 <summary><strong>Installation, upgrades and background permissions</strong></summary>
 
-- **[Download the v0.59.21 APK](https://github.com/qbhugo666/YanChuFaSui/releases/download/v0.59.21/VoiceControl-v0.59.21.apk)** (about 263 MB) for ARM64 or ARMv7. The APK includes the offline speech model. Everyday commands and dictation work without an account, a connection or voice enrollment.
+- **[Download the v0.59.22 APK](https://github.com/qbhugo666/YanChuFaSui/releases/download/v0.59.22/VoiceControl-v0.59.22.apk)** (about 263 MB) for ARM64 or ARMv7. The APK includes the offline speech model. Everyday commands and dictation work without an account, a connection or voice enrollment.
 - You can install an official release over an older version signed with the same certificate. Debug and release builds use different signatures, so you can’t install one over the other. Back up your settings before switching builds.
 - If listening stops when you switch apps, check your phone’s autostart and battery optimization settings. Everyday control works without a computer. On some devices, automatic recovery of the accessibility service requires one-time ADB authorization from a computer. You can also follow the prompts to restore it manually.
-- Taps, text editing and slider adjustments depend on the controls each app exposes to Android accessibility services. Screenshots require Android 9 or later. Voice control during calls depends on whether your device and the calling app allow the microphone to be shared. This release improves compatibility with devices that use 16 KB memory pages.
+- Taps, text editing and slider adjustments depend on the controls each app exposes to Android accessibility services. Screenshots require Android 9 or later. Voice control during calls depends on whether your device and the calling app allow the microphone to be shared. The APK supports devices with 16 KB memory pages.
 - A listening session lasts up to 25 minutes. You can adjust when the app checks in during a session. Voice commands can raise media volume to a maximum of 80%.
 - Background conversations can trigger commands. Accents, similar sounds and missed syllables can affect recognition. Say 「退出」 when you finish.
 
@@ -73,7 +83,7 @@ At the default sensitivity of 5, the phone can recheck the beginning of a quiet 
 | Average wait to detect the end of speech | 489 ms | 381 ms |
 | False command matches in unrelated speech | 39 | 6 |
 
-The first two tests used recordings from one speaker used during development at sensitivity 5, before and after the changes in this release. The last two compared v0.59.3 with v0.59.21 using synthesized speech. The timing covers only the delay between the end of speech and the app detecting it. It excludes transcription and screen response. Results vary by voice, device and surroundings.
+The first two tests used recordings from one speaker at sensitivity 5, before and after the changes in v0.59.21. The last two compared v0.59.3 with v0.59.21 using synthesized speech. The timing covers only the delay between the end of speech and the app detecting it. It excludes transcription and screen response. Results vary by voice, device and surroundings.
 
 </details>
 
@@ -83,14 +93,27 @@ Go to Settings → Personalization → Shortcuts (设置 → 个性化 → 快�
 
 <p>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/shortcut-dark.webp">
-    <img src="docs/readme/shortcut.webp" width="100%" alt="Record three steps in a shortcut. Open WeChat, tap Discover and open Moments.">
+    <source media="(prefers-color-scheme: dark) and (prefers-reduced-motion: reduce)" srcset="docs/readme/shortcut-dark.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/readme/shortcut.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/motion/shortcut-dark.webp">
+    <img src="docs/readme/motion/shortcut.webp" width="100%" alt="Say “执行看朋友圈” to run a saved shortcut that opens WeChat, taps Discover and opens Moments.">
   </picture>
 </p>
 
 A **shortcut** can connect steps across apps. To give a single action another name, record a **custom command**. For example, you can say 「退一步」 instead of 「返回」 to go back.
 
 ## Common commands
+
+Tap a text field and say **「输入」** to start dictating. To change Saturday to Sunday in a message, say **「把周六改成周日」**.
+
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark) and (prefers-reduced-motion: reduce)" srcset="docs/readme/dictation-dark.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/readme/dictation.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/motion/dictation-dark.webp">
+    <img src="docs/readme/motion/dictation.webp" width="100%" alt="Dictate “周六下午见” (See you Saturday afternoon). Say “把周六改成周日” (change Saturday to Sunday). The rest of the message stays the same.">
+  </picture>
+</p>
 
 <table>
   <thead><tr><th align="left" width="172">Action</th><th align="left" width="720">What to say in Chinese</th></tr></thead>
@@ -114,8 +137,9 @@ A **shortcut** can connect steps across apps. To give a single action another na
 - **Grid selection.** 「第八格」 followed by 「第二格」 narrows the selection twice. 「点击二」 taps the center of cell 2 in the current grid. 「轻点」 taps the center of the current selection. The grid stays visible after a tap. Say 「退回」 to go up one level or 「隐藏网格」 to close it.
 - **Browsing.** Swipe in any of four directions or use 「向上摇移」 to make a smaller movement. Try 「双击」 (double tap), 「双指放大」 (zoom in) and 「双指缩小」 (zoom out). In WeChat Moments, you can select Like and Comment separately by number.
 - **Text.** Move the cursor, replace words with 「把不错替换成很好」 or delete 1 to 50 characters before the cursor. If there are too few characters, the text stays intact. Add common words to your personal vocabulary. You can export and import your vocabulary and custom commands, which also support similar-sounding phrases.
-- **System controls.** Try 「最近任务」 (recent apps), 「控制中心」 (quick settings), 「通知中心」 (notifications), 「增加音量」 or 「降低音量」 (volume up or down), 「截屏」 (screenshot) and 「锁屏」 (lock screen).
-- **Feedback.** The listening indicator briefly shows the action name. You can repeat an action up to ten times. 「已全部派发」 in the usage log means the app sent all the requests. Check the screen to see the result.
+- **System controls.** Try 「最近任务」 (recent apps), 「控制中心」 (quick settings), 「通知中心」 (notifications), 「增加音量」 or 「降低音量」 (volume up or down), 「截图」 or 「截屏」 (screenshot) and 「锁屏」 (lock screen).
+- **Feedback.** The five bars in the listening indicator expand to nine as you speak louder. A short command replaces the bars with its name. The indicator temporarily disappears for voice-triggered screenshots. Numbers and grids stay visible.
+- **Repeat.** You can repeat an action up to ten times. 「已全部派发」 in the usage log means the app sent all the requests. Check the screen to see the result.
 
 [Browse the built-in commands](app/src/main/assets/commands.json)
 
@@ -125,8 +149,12 @@ A **shortcut** can connect steps across apps. To give a single action another na
 
 <p>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/lab-dark.webp">
-    <img src="docs/readme/lab.webp" width="100%" alt="An optional AI assistant that answers questions about the screen and remembers actions. Choose DeepSeek, Kimi, Zhipu or a compatible model.">
+    <source media="(prefers-color-scheme: dark) and (prefers-reduced-motion: reduce)" srcset="docs/readme/lab-dark.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/readme/lab.webp">
+    <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="docs/readme/motion/lab-mobile-dark.webp">
+    <source media="(max-width: 640px)" srcset="docs/readme/motion/lab-mobile.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/motion/lab-dark.webp">
+    <img src="docs/readme/motion/lab.webp" width="100%" alt="Ask the AI assistant to find the font size setting. It opens Settings, selects Display and brightness, and stops at the font size page.">
   </picture>
 </p>
 

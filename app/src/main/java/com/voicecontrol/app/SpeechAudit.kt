@@ -55,6 +55,8 @@ internal object SpeechAudit {
         // 仅用于填回本句的「机器听到」，诊断 JSON 不再复制一份原文。
         val originalHearing: String? = null,
         val referenceUsed: Boolean = false,
+        val endpointAdjusted: Boolean? = null,
+        val previewReused: Boolean? = null,
     )
 
     /** 只用于耗时诊断。保留最近 1.6 秒的音量值，不存原音，不决定是否切句。 */
@@ -173,6 +175,10 @@ internal object SpeechAudit {
             .put("main_queue_ms", capture.queuedAtMs?.let { (nowMs - it).coerceAtLeast(0) } ?: JSONObject.NULL)
             .put("encoder_ms", decision?.encoderMs ?: JSONObject.NULL)
             .put("head_ms", decision?.headMs ?: JSONObject.NULL)
+            .apply {
+                capture.endpointAdjusted?.let { put("endpoint_adjusted", it) }
+                capture.previewReused?.let { put("preview_reused", it) }
+            }
         private val volume = JSONObject().put("decision", decision?.decision ?: JSONObject.NULL)
             .put("prob", decision?.confidence?.takeIf { it.isFinite() && it in 0f..1f } ?: JSONObject.NULL)
         private val fallback = decision?.fallbackReason

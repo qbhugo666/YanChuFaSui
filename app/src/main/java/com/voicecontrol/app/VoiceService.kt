@@ -1481,6 +1481,7 @@ class VoiceService : Service() {
         val gain = RecognitionSensitivity.gain(level)
         val soft = SoftSpeech(gain, RecognitionSensitivity.minSilence(level), true, ::mediaActive)
         val timeline = SpeechWindow()
+        val endpoint = EndpointInput(level, ::mediaActive)
         // 只读本机私有目录，不从安装包、导入的设置或网络加载个人声音。
         val references = if (BuildConfig.DEBUG)
             CommandAcoustics.load(File(noBackupFilesDir, CommandAcoustics.FILE_NAME)) else null
@@ -1532,6 +1533,7 @@ class VoiceService : Service() {
                     samplesForTest.close()
                     if (previousRecorder != null) { v.reset(); v.clear() }
                     preview?.reset()
+                    endpoint.reset()
                     timeline.reset()
                     soft.reset()
                     meter.reset()
@@ -1607,7 +1609,8 @@ class VoiceService : Service() {
                     lab?.entered != true && VoiceControlService.shortcuts?.demonstrating != true &&
                     !cloudActive && !cloud.active
                 timeline.push(samples, localCommands)
-                v.acceptWaveform(samples)
+                val detectorFrame = endpoint.detectorFrame(samples, localCommands, rms)
+                v.acceptWaveform(detectorFrame)
                 val runtime = lab
                 val assistantActive = runtime?.entered == true
                 val speaking = (assistantActive || cloudActive) && v.isSpeechDetected()
@@ -1621,8 +1624,8 @@ class VoiceService : Service() {
                 } else assistantSpeech.reset()
                 if (cloudActive) cloud.frame(recorder, buffer, n, speaking, !v.empty())
                 val mainReady = !v.empty()
-                preview?.offer(samples, localCommands && !assistantActive && !cloud.active,
-                    mainReady, primarySpeaking)
+                preview?.offer(detectorFrame, localCommands && !assistantActive && !cloud.active,
+                    mainReady, endpoint, primarySpeaking)
                 soft.allowRecovery = localCommands && !cloud.active
                 var pending = soft.offer(samples, rms, ordinaryMicrophone(), mainReady, primarySpeaking)
                 while (recording && sessionGeneration == loopGeneration && (pending != null || !v.empty())) {
@@ -1631,7 +1634,7 @@ class VoiceService : Service() {
                     val quiet = pending
                     pending = null
                     val segment = if (v.empty()) null else v.front().also { v.pop() }
-                    val primary = segment?.samples
+                    val primary = segment?.let { endpoint.take(it.start, it.samples) }
                     // 同一段声音已经在云端流中时，不能由轻声补听再独立执行一次。
                     if (primary == null && cloud.active) {
                         preview?.finish(null, null)
@@ -1781,6 +1784,9 @@ class VoiceService : Service() {
                         }
                         val auditCapture = SpeechAudit.Capture(audioDurationMs = seg.size * 1000L / SAMPLE_RATE,
                             estimatedTailMs = estimatedTailMs, segmentAtMs = segmentAtMs,
+                            endpointAdjusted = if (BuildConfig.DEBUG && segment != null)
+                                endpoint.adjustedSince(segment.start) else null,
+                            previewReused = if (BuildConfig.DEBUG && segment != null) ready != null else null,
                             asrMs = asrMs, volumeRequested = reviewPlan.volume, m6Requested = reviewPlan.m6,
                             reviewWaitMs = reviewWaitMs, queuedAtMs = SystemClock.elapsedRealtime(),
                             enhancedAtRecognition = enhancedAtRecognition, modeAtRecognition = recognitionMode,
@@ -3259,7 +3265,7 @@ class VoiceService : Service() {
         lastExecTime[action] = now
 
         val ok = if (focusedEditOnly) VoiceControlService.executeFocusedEdit(action)
-            else VoiceControlService.execute(action)
+            else VoiceControlService.execute(action, currentNumberRequest?.uid.orEmpty())
         currentSpeechAudit?.dispatched(SpeechAudit.Route(action), ok, if (ok) null else "executor_rejected")
         Log.i(TAG, "执行动作：$action -> $ok")
         if (ok && action != "exit_session") {
@@ -3538,7 +3544,9 @@ class VoiceService : Service() {
                 if (samples == null) { Log.e(TAG, "ASR_TEST_FAIL 读不到 $wavFile"); return@thread }
                 Log.i(TAG, "ASR_TEST 音频已读取：${samples.size / SAMPLE_RATE}s")
                 // v0.38.0 与真实识别链路同源：按当前灵敏度等级施加软件增益，离线台才能当验证器用
-                val gain = RecognitionSensitivity.gain(RecognitionSensitivity.level(applicationContext))
+                val level = RecognitionSensitivity.level(applicationContext)
+                val gain = RecognitionSensitivity.gain(level)
+                val endpoint = EndpointInput(level) { false }
                 Log.i(TAG, "ASR_TEST 灵敏度增益=${gain}×")
                 if (gain != 1f) {
                     for (i in samples.indices) samples[i] = (samples[i] * gain).coerceIn(-1f, 1f)
@@ -3548,12 +3556,12 @@ class VoiceService : Service() {
                 var idx = 0
                 while (idx < samples.size) {
                     val end = minOf(idx + frameSize, samples.size)
-                    v.acceptWaveform(samples.copyOfRange(idx, end))
+                    v.acceptWaveform(endpoint.detectorFrame(samples.copyOfRange(idx, end), local = true))
                     idx = end
-                    drainSegments(v, rec)
+                    drainSegments(v, rec, endpoint)
                 }
                 v.flush()
-                drainSegments(v, rec)
+                drainSegments(v, rec, endpoint)
                 Log.i(TAG, "ASR_TEST_END 识别完毕")
             } catch (e: Exception) {
                 Log.e(TAG, "ASR_TEST_FAIL 异常", e)
@@ -3564,11 +3572,11 @@ class VoiceService : Service() {
         }
     }
 
-    private fun drainSegments(v: Vad, rec: OfflineRecognizer) {
+    private fun drainSegments(v: Vad, rec: OfflineRecognizer, endpoint: EndpointInput) {
         while (!v.empty()) {
             val segment = v.front()
             v.pop()
-            val seg = segment.samples
+            val seg = endpoint.take(segment.start, segment.samples)
             if (seg.isEmpty()) continue
             val stream = rec.createStream()
             stream.acceptWaveform(seg, SAMPLE_RATE)

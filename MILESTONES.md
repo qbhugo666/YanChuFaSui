@@ -2,6 +2,14 @@
 
 [项目首页](README.md) · [使用指南](README.md#开始使用) · [完整更新日志](CHANGELOG.md) · [正式版下载](https://github.com/qbhugo666/YanChuFaSui/releases)
 
+## v0.59.22 · 语音截屏与聆听反馈 · 2026 年 12 月 27 日
+
+[下载 v0.59.22 并查看发布说明](https://github.com/qbhugo666/YanChuFaSui/releases/tag/v0.59.22) · 版本代码 188
+
+- 说「截图」时，聆听胶囊会暂时隐去，截屏后自动恢复。编号与网格保留在原位。
+- 轻声说话时显示 5 条声波，提高音量后平滑展开至 9 条。短指令直接替换声波。
+- 优化安静环境下的断句和近音比对，减少说完口令后的等待。
+
 ## v0.59.21 正式版 · 2026 年 12 月 26 日
 
 [下载 v0.59.21 并查看发布说明](https://github.com/qbhugo666/YanChuFaSui/releases/tag/v0.59.21) · 版本代码 187

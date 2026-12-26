@@ -48,7 +48,10 @@ class CommandMatcher private constructor(
         val group: String,
         val word: String,
         val pinyin: String,
-    )
+    ) {
+        // 词表和自定义绑定加载时拆一次。随匹配器一起替换，不缓存用户说过的话。
+        internal val sounds = syllables(pinyin)
+    }
 
     data class Match(
         val id: String,
@@ -257,6 +260,7 @@ class CommandMatcher private constructor(
         // 用户显式绑定「点」仍会在严格匹配阶段触发。
         if (t.isEmpty() || t == "点" || objectOnly(t)) return StrictOutcome(null, false)
         val tp = pinyinOf(t)
+        val query = PinyinQuery(tp)
 
         var best: Match? = null
         var bestScore = -1.0
@@ -264,7 +268,7 @@ class CommandMatcher private constructor(
         val tied = mutableSetOf<String>()
 
         for (e in entries) {
-            val d = pinyinFuzzyDist(tp, e.pinyin)
+            val d = query.distance(e.sounds)
             if (d < 0) continue
             val score = 70 - d * 10
             val isCustom = e.word in customWords
@@ -357,7 +361,7 @@ class CommandMatcher private constructor(
             if (!ambiguousBest && best.action == "long_press" && t.length > 2 &&
                 SpokenNumber.soundsLikeHold(t.takeLast(2)) && !t.endsWith("长按"))
                 return StrictOutcome(null, false)
-            val retiredDistance = pinyinFuzzyDist(tp, pinyinOf("点一下"))
+            val retiredDistance = query.distance(retiredSounds)
             val retiredScore = 70 - retiredDistance * 10
             if (retiredDistance >= 0 && (retiredScore > bestScore ||
                     (retiredScore == bestScore && best.action != "tap"))) {
@@ -378,12 +382,11 @@ class CommandMatcher private constructor(
      * 例：「话动」撞「滑动」。纯比对，无副作用，JVM 可测。
      */
     fun commandCollision(word: String): String? {
-        val wp = pinyinOf(word)
-        if (wp.split(" ").count { it.isNotEmpty() } == 0) return null
+        val query = PinyinQuery(pinyinOf(word))
         var best: String? = null
         var bestDist = Double.MAX_VALUE
         for (e in entries) {
-            val d = pinyinFuzzyDist(wp, e.pinyin)
+            val d = query.distance(e.sounds)
             if (d >= 0 && d < bestDist) {
                 bestDist = d
                 best = e.word
@@ -395,6 +398,35 @@ class CommandMatcher private constructor(
     // 同时是「前往主屏幕」和「屏幕截图」的一部分。单独的宾语不能决定动作。
     // 保留页面文字和自定义绑定，严格、模糊两个入口都不能擅自补动词。
     private fun objectOnly(text: String) = text == "屏幕" && literal(text) == null
+
+    /**
+     * 每句话只拆一次音节、分配一行距离表。工作区属于本次查询，不能由识别和界面线程共享。
+     * 计分沿用 v0.57.9 的声韵半分规则，例如「经变」和「轻点」各差半分，合计 1 分。
+     */
+    internal class PinyinQuery(pinyin: String) {
+        private val heard = syllables(pinyin)
+        private val row = DoubleArray(heard.size + PINYIN_FUZZY_MAX_DIST + 1)
+
+        fun distance(target: List<Pair<String, String>>): Double {
+            // 长度差是距离下界。通过这项检查的目标一定能放入 row。
+            if (heard.isEmpty() || target.isEmpty() ||
+                kotlin.math.abs(heard.size - target.size) > PINYIN_FUZZY_MAX_DIST) return -1.0
+            for (j in 0..target.size) row[j] = j.toDouble()
+            for (i in 1..heard.size) {
+                var diagonal = row[0]
+                row[0] = i.toDouble()
+                for (j in 1..target.size) {
+                    // 旧表只取上方和左上方。不能加左方或对调两串，会改变可执行的口令。
+                    val above = row[j]
+                    row[j] = minOf(above + 1.0, diagonal + syllableCost(heard[i - 1], target[j - 1]))
+                    diagonal = above
+                }
+            }
+            val dist = row[target.size]
+            val maxLen = maxOf(heard.size, target.size)
+            return if (dist <= PINYIN_FUZZY_MAX_DIST && dist / maxLen <= PINYIN_FUZZY_THRESHOLD) dist else -1.0
+        }
+    }
 
     companion object {
         // 近音匹配可能跳过开头的「别」。与原声复核共用这一道检查。
@@ -440,13 +472,13 @@ class CommandMatcher private constructor(
             val exact = text.indexOf(target)
             if (exact >= 0) return IntRange(exact, exact + target.length - 1)
             if (text.isEmpty()) return null
-            val targetPy = pinyinOf(target)
-            if (targetPy.split(" ").count { it.isNotEmpty() } == 0) return null
+            val targetPy = syllables(pinyinOf(target))
+            if (targetPy.isEmpty()) return null
             var best: IntRange? = null
             var bestDist = Double.MAX_VALUE
             for (start in 0..text.length - target.length) {
                 val window = text.substring(start, start + target.length)
-                val d = pinyinFuzzyDist(pinyinOf(window), targetPy)
+                val d = PinyinQuery(pinyinOf(window)).distance(targetPy)
                 if (d >= 0 && d < bestDist) {
                     bestDist = d
                     best = IntRange(start, start + target.length - 1)
@@ -456,19 +488,9 @@ class CommandMatcher private constructor(
             return best
         }
 
-        /** 拼音音节级编辑距离（v0.57.9 声母韵母拆分计分）：返回距离（不匹配返回 -1），距离越小越接近。
-         *  音节代价格局：全同=0 / 只差声母或只差韵母=0.5 / 全差=1——「经变」(jing bian) 对
-         *  「轻点」(qing dian)：jing/qing 声母差 j≠q 韵母同 ing=0.5，bian/dian 声母差 b≠d 韵母同
-         *  ian=0.5，合计 1.0 达标（旧整音节计分 2/2=1.0 被拒，2026-09-22 用户实测「说轻点多次没用」）。
-         *  声母混淆（q/j、d/b、ch/n…）与韵母混淆（an/ang、in/ing…）是 ASR 两大高发家族，一次覆盖 */
-        private fun pinyinFuzzyDist(a: String, b: String): Double {
-            val aa = a.split(" ").filter { it.isNotEmpty() }
-            val bb = b.split(" ").filter { it.isNotEmpty() }
-            if (aa.isEmpty() || bb.isEmpty()) return -1.0
-            val dist = levenshteinArr(aa, bb)
-            val maxLen = maxOf(aa.size, bb.size)
-            return if (dist <= PINYIN_FUZZY_MAX_DIST && dist / maxLen <= PINYIN_FUZZY_THRESHOLD) dist else -1.0
-        }
+        private fun syllables(pinyin: String) = pinyin.split(' ').filter { it.isNotEmpty() }.map(::splitInitial)
+
+        private val retiredSounds by lazy { syllables(pinyinOf("点一下")) }
 
         private val INITIALS = listOf(
             "zh", "ch", "sh",  // 双字母声母先匹配，防 z/h 被拆
@@ -488,29 +510,13 @@ class CommandMatcher private constructor(
         /** 音节相似代价：全同 0 / 只差声母或只差韵母 0.5 / 全差 1（internal 供听写触发共用） */
         internal fun syllableCost(x: String, y: String): Double {
             if (x == y) return 0.0
-            val (ix, vx) = splitInitial(x)
-            val (iy, vy) = splitInitial(y)
-            val sameIni = ix == iy
-            val sameFin = vx == vy
-            return when {
-                sameIni || sameFin -> 0.5
-                else -> 1.0
-            }
+            return syllableCost(splitInitial(x), splitInitial(y))
         }
 
-        private fun levenshteinArr(a: List<String>, b: List<String>): Double {
-            if (a.isEmpty()) return b.size.toDouble()
-            if (b.isEmpty()) return a.size.toDouble()
-            val dp = Array(a.size + 1) { DoubleArray(b.size + 1) }
-            for (i in 0..a.size) dp[i][0] = i.toDouble()
-            for (j in 0..b.size) dp[0][j] = j.toDouble()
-            for (i in 1..a.size) {
-                for (j in 1..b.size) {
-                    val cost = syllableCost(a[i - 1], b[j - 1])
-                    dp[i][j] = minOf(dp[i - 1][j] + 1.0, dp[i - 1][j - 1] + cost)
-                }
-            }
-            return dp[a.size][b.size]
+        private fun syllableCost(x: Pair<String, String>, y: Pair<String, String>): Double = when {
+            x == y -> 0.0
+            x.first == y.first || x.second == y.second -> 0.5
+            else -> 1.0
         }
 
         /**

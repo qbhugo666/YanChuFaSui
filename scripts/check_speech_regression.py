@@ -57,13 +57,16 @@ def run(flags):
 def main():
     specs = json.loads((HERE / "speech_baseline.json").read_text(encoding="utf8"))
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", nargs="+", choices=[*specs, "ambient"])
+    parser.add_argument("--suite", nargs="+", choices=[*specs, "ambient", "gated"])
     parser.add_argument("--levels", nargs="+", type=int, choices=[5, 8], default=[5, 8])
     args = parser.parse_args()
     failures = []
     for level in args.levels:
         flags = ["--level", str(level)]
-        for name in args.suite or [*specs, "ambient"]:
+        for name in args.suite or [*specs, "ambient", "gated"]:
+            if name == "gated":
+                print(level, run([*flags, "--gated-silence"]).strip(), flush=True)
+                continue
             if name == "ambient":
                 print(level, run([*flags, "--ambient", "--db", "-24", "-48", "-60", "-70"]).strip(), flush=True)
                 continue

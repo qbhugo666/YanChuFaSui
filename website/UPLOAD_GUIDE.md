@@ -1,13 +1,13 @@
-# 言出法随 v0.59.21 网站上传指南
+# 言出法随 v0.59.22 网站上传指南
 
-2026 年 12 月 26 日 · 正式版 · versionCode 187
+2026 年 12 月 27 日 · 正式版 · versionCode 188
 
-**先验证 GitHub 公开下载，再部署网站。** 本地页面和上传包已指向 v0.59.21，线上状态以实际访问结果为准。
+**先验证 GitHub 公开下载，再部署网站。** 本地页面和上传包已指向 v0.59.22，线上状态以实际访问结果为准。
 
 ## 1. 核对正式安装包
 
-1. 在未登录 GitHub 的浏览器中打开 [v0.59.21 发布页](https://github.com/qbhugo666/YanChuFaSui/releases/tag/v0.59.21)。
-2. 从公开地址下载 [VoiceControl-v0.59.21.apk](https://github.com/qbhugo666/YanChuFaSui/releases/download/v0.59.21/VoiceControl-v0.59.21.apk) 和 [SHA256SUMS.txt](https://github.com/qbhugo666/YanChuFaSui/releases/download/v0.59.21/SHA256SUMS.txt)。
+1. 在未登录 GitHub 的浏览器中打开 [v0.59.22 发布页](https://github.com/qbhugo666/YanChuFaSui/releases/tag/v0.59.22)。
+2. 从公开地址下载 [VoiceControl-v0.59.22.apk](https://github.com/qbhugo666/YanChuFaSui/releases/download/v0.59.22/VoiceControl-v0.59.22.apk) 和 [SHA256SUMS.txt](https://github.com/qbhugo666/YanChuFaSui/releases/download/v0.59.22/SHA256SUMS.txt)。
 3. 确认下载的 APK 约 263 MB。计算文件的 SHA-256，与发布校验文件及本地签名正式包逐项核对。下载失败或校验值不一致时，保留线上原页面，暂停部署。
 
 ## 2. 核对网站上传包

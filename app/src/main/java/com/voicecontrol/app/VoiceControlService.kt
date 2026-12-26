@@ -121,12 +121,26 @@ open class VoiceControlService : AccessibilityService() {
         internal fun labService(): VoiceControlService? = instance
 
         /** 供识别服务调用：执行某个动作标识，返回是否成功派发。无障碍服务未开启时返回 false。 */
-        fun execute(action: String): Boolean {
+        fun execute(action: String, utteranceId: String = ""): Boolean {
             val svc = instance ?: return false
             tapHitGridCenter = false   // 每次执行前清信号（v0.57.21，tap 网格路径同步置位）
-            return svc.performAction(action).also { ok ->
+            fun dispatch() = svc.performAction(action).also { ok ->
                 if (ok && svc.shortcutController.acceptsVoiceSteps) svc.shortcutController.systemDispatched(action)
             }
+            if (action != "take_screenshot" || Build.VERSION.SDK_INT < 28 || !sessionActive) return dispatch()
+            val bar = svc.islandBar ?: return dispatch()
+            // 语音、绑定、助手、重复共用同一入口。只在真正派发时安排编号补读。
+            return bar.screenshot(
+                send = { sessionActive && instance === svc && svc.islandBar === bar && dispatch() },
+                rejected = {
+                    if (utteranceId.isNotBlank()) {
+                        UsageLog.updateOutcome(utteranceId, FeedbackText.outcome(FeedbackText.command(action), false))
+                    }
+                    if (sessionActive && svc.islandBar === bar) {
+                        bar.update("截屏未执行", tone = CapsuleFeedback.Tone.AMBER)
+                    }
+                }
+            )
         }
 
         /** 无障碍服务是否已连接（已开启） */

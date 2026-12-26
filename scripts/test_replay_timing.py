@@ -7,11 +7,47 @@ from unittest.mock import patch
 
 import numpy as np
 
-from check_command_audio import Replay
+from check_command_audio import Replay, endpoint_input, original_segment
+from check_endpoint_latency import Cut, paired, preserves_order
 from check_recorded_commands import aligned_action, lost_match, scenario
 
 
 class ReplayTimingTest(unittest.TestCase):
+    def test_one_split_or_extra_action_cannot_hide_a_drop_or_reversal(self):
+        actions = ["home", "tap:4", "tap:4"]
+        self.assertTrue(preserves_order(actions, ["home", "grid", "tap:4", "tap:4"]))
+        self.assertFalse(preserves_order(actions, ["home", "grid", "tap:4"]))
+        self.assertFalse(preserves_order(actions, ["tap:4", "home", "tap:4"]))
+        self.assertFalse(preserves_order(actions, ["home", "tap:3", "tap:4"]))
+
+    def test_timing_uses_same_unique_sound_and_action_in_both_directions(self):
+        a = Cut(200, 530, 1400, "tap_number:3")
+        b = Cut(220, 550, 950, "tap_number:3")
+        self.assertEqual(list(paired([a], [b])), [(850, 400)])
+        self.assertEqual(list(paired([b], [a])), [(400, 850)])
+        for other in (Cut(200, 530, 850, "tap_number:4"),
+                      Cut(200, 790, 1090, a.action), Cut(400, 530, 830, a.action)):
+            self.assertFalse(list(paired([a], [other])))
+        self.assertFalse(list(paired([a], [b, b])))
+        self.assertFalse(list(paired([a, a], [b])))
+
+    def test_only_detector_receives_conditioned_audio(self):
+        samples = np.zeros(640, dtype="f")
+        samples[5] = .1
+        marked = samples.copy()
+        marked[320:] = 1 / 32768
+        vad = endpoint_input(io.BytesIO(), io.BytesIO(marked.astype(">f").tobytes()), samples, 320)
+        part = SimpleNamespace(start=5, samples=vad[5:364])
+        start, original = original_segment(part, vad, samples)
+        self.assertEqual(start, 5)
+        np.testing.assert_array_equal(original, samples[5:364])
+        self.assertEqual(original[-1], 0)
+        part.start += 1
+        with self.assertRaises(AssertionError):
+            original_segment(part, vad, samples)
+        with self.assertRaises(RuntimeError):
+            endpoint_input(io.BytesIO(), io.BytesIO(), samples, 320)
+
     def test_one_new_match_cannot_mask_a_lost_playback_command(self):
         prior = {"goal": "text_delete", "after": "text_delete", "playback": True}
         self.assertTrue(lost_match(prior, "text_delete", "-"))

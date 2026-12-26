@@ -41,7 +41,8 @@ internal class EndpointPreview<T : Any>(
     var reused = 0
         private set
 
-    fun offer(frame: FloatArray, eligible: Boolean, mainReady: Boolean, speaking: () -> Boolean) {
+    fun offer(frame: FloatArray, eligible: Boolean, mainReady: Boolean,
+              input: EndpointInput? = null, speaking: () -> Boolean) {
         val at = cursor
         cursor += frame.size
         if (failed) return
@@ -59,8 +60,11 @@ internal class EndpointPreview<T : Any>(
             val segment = detector.accept(frame) ?: return
             if (pending != null || mainReady || segment.samples.size !in 1..MAX_SAMPLES ||
                 !speaking() || !allow()) return
+            val start = origin + segment.start
+            // 必须先在收音线程拿回原声，后台任务不能去读下一帧正在更新的缓存。
+            input?.original(start.toInt(), segment.samples)
             val task = FutureTask { decode(segment.samples) }
-            val next = Pending(origin + segment.start, segment.samples, task)
+            val next = Pending(start, segment.samples, task)
             worker.execute(task)
             pending = next
             started++

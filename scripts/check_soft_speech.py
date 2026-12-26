@@ -130,6 +130,8 @@ def prepare(raw, gain, loss, frame, room=None):
 
 
 class Probe(Replay):
+    legacy_endpoint = False
+
     def decode(self, samples):
         self.calls += 1
         return super().decode(samples)
@@ -146,7 +148,7 @@ class Probe(Replay):
         self.calls = 0
         self.primary = False
         samples = prepare(item.raw, self.gain, loss, self.frame, room)
-        _, chosen, _ = self.run_pcm(samples)
+        _, chosen, _ = self.run_pcm(samples, baseline=self.legacy_endpoint)
         result = "matched" if item.expected == chosen else "missed" if chosen == "-" else "wrong"
         row = dict(result=result, primary=self.primary, decodes=self.calls, negative=item.expected == "-",
                    reference=item.training, media=item.media)
@@ -237,6 +239,9 @@ def run(args):
             with subprocess.Popen(cmd, cwd=ROOT, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
                 try:
                     engine = Probe(proc)
+                    # Archived JVMs before EndpointInput have no opcode 7. A current build must use it.
+                    engine.legacy_endpoint = bool(args.classes and not (
+                        args.classes / "debug/com/voicecontrol/app/EndpointInput.class").is_file())
                     if decoder is None:
                         decoder = decoder_id(engine.model_files)
                     for loss in args.loss:

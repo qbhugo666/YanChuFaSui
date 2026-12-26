@@ -17,6 +17,42 @@ class CommandMatcherTest {
 
     private val matcher = CommandMatcher.fromJson(TEST_JSON)
 
+    @Test fun reusedDistanceRowAgreesWithOriginalTableInBothDirections() {
+        // 固定旧表的两个方向、首行和边界，不允许性能优化悄悄扩大能触发的指令范围。
+        fun original(heard: List<String>, target: List<String>): Double {
+            if (heard.isEmpty() || target.isEmpty()) return -1.0
+            val table = Array(heard.size + 1) { DoubleArray(target.size + 1) }
+            for (i in 0..heard.size) table[i][0] = i.toDouble()
+            for (j in 0..target.size) table[0][j] = j.toDouble()
+            for (i in 1..heard.size) for (j in 1..target.size) {
+                val x = CommandMatcher.splitInitial(heard[i - 1])
+                val y = CommandMatcher.splitInitial(target[j - 1])
+                val cost = when {
+                    heard[i - 1] == target[j - 1] -> 0.0
+                    x.first == y.first || x.second == y.second -> 0.5
+                    else -> 1.0
+                }
+                table[i][j] = minOf(table[i - 1][j] + 1, table[i - 1][j - 1] + cost)
+            }
+            val d = table.last().last()
+            return if (d <= 3 && d / maxOf(heard.size, target.size) <= .55) d else -1.0
+        }
+        val alphabet = listOf("ai", "shi", "si", "zhang", "shang", "an", "jing", "qing", "F", "2")
+        val samples = listOf(emptyList(), listOf("jing", "bian"), listOf("qing", "dian")) +
+            (0..10).flatMap { n -> alphabet.indices.map { k ->
+                List(n) { alphabet[(it * 3 + k) % alphabet.size] }
+            } }
+        val targets = samples.map { sounds -> CommandMatcher.Entry("", "", "", "",
+            sounds.joinToString("  ")).sounds }
+        for (heard in samples) {
+            val query = CommandMatcher.PinyinQuery(heard.joinToString(" "))
+            // 同一份工作区先比短词、再比长词，反向再跑一遍，检查残值。
+            for (i in samples.indices + samples.indices.reversed()) {
+                assertEquals(original(heard, samples[i]), query.distance(targets[i]), 0.0)
+            }
+        }
+    }
+
     // ===== 精确匹配（matchStrict） =====
 
     @Test fun `精确匹配 向左滑动`() {

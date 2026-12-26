@@ -1,9 +1,13 @@
 <p align="center">
   <picture>
-    <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="docs/readme/hero-mobile-dark.webp">
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/hero-dark.webp">
-    <source media="(max-width: 640px)" srcset="docs/readme/hero-mobile.webp">
-    <img src="docs/readme/hero.webp" width="100%" alt="言出法随 · 用声音操作手机。Android 离线中文语音控制">
+    <source media="(max-width: 640px) and (prefers-color-scheme: dark) and (prefers-reduced-motion: reduce)" srcset="docs/readme/hero-mobile-dark.webp">
+    <source media="(max-width: 640px) and (prefers-reduced-motion: reduce)" srcset="docs/readme/hero-mobile.webp">
+    <source media="(prefers-color-scheme: dark) and (prefers-reduced-motion: reduce)" srcset="docs/readme/hero-dark.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/readme/hero.webp">
+    <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="docs/readme/motion/hero-mobile-dark.webp">
+    <source media="(max-width: 640px)" srcset="docs/readme/motion/hero-mobile.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/motion/hero-dark.webp">
+    <img src="docs/readme/motion/hero.webp" width="100%" alt="言出法随 · 用声音操作手机。说「点击设置」打开设置页，再说「返回」回到首页。">
   </picture>
 </p>
 
@@ -18,6 +22,8 @@
 
 **言出法随** 是一款开源的安卓语音控制工具。手部操作不便时，你可以用中文口令翻页、回消息、切换应用。日常操作和听写都能离线完成。
 
+[下载演示短片（MP4，约半分钟）](docs/readme/motion/overview.mp4?raw=true) · 动图为操作示意，实机录屏见「开始使用」。
+
 ## 开始使用
 
 1. **安装**　下载并安装 [APK](https://github.com/qbhugo666/YanChuFaSui/releases/latest)，需要 Android 7.0 或更高版本。
@@ -26,8 +32,12 @@
 
 <p>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/controls-dark.webp">
-    <img src="docs/readme/controls.webp" width="100%" alt="编号点击示例，点击三打开 3 号应用。网格定位示例，网格密一点。滑块调节示例，降低五调低 5 号滑块。">
+    <source media="(prefers-color-scheme: dark) and (prefers-reduced-motion: reduce)" srcset="docs/readme/controls-dark.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/readme/controls.webp">
+    <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="docs/readme/motion/controls-mobile-dark.webp">
+    <source media="(max-width: 640px)" srcset="docs/readme/motion/controls-mobile.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/motion/controls-dark.webp">
+    <img src="docs/readme/motion/controls.webp" width="100%" alt="说「点击三」打开 3 号应用。「网格密一点」让网格从 12 格变为 40 格。「降低五」把 5 号滑块调低一格，说「重复两次」再调低两格。">
   </picture>
 </p>
 
@@ -41,10 +51,10 @@
 以下录屏来自早期版本，界面和当前版本略有不同。
 
 <table>
-<tr><td align="center" width="50%"><strong>显示编号，再点选</strong><br><br><img src="website/publish-ready/assets/hero-home-demo.webp" width="230" alt="在桌面显示编号，说点击三打开言出法随"></td>
-<td align="center" width="50%"><strong>逐级选择网格</strong><br><br><img src="website/publish-ready/assets/grid-targeting.webp" width="230" alt="用网格缩小范围并点击目标"></td></tr>
-<tr><td align="center"><strong>听写和改字</strong><br><br><img src="website/publish-ready/assets/voice-input-demo.webp" width="230" alt="把很开心改成很高兴"></td>
-<td align="center"><strong>调节识别灵敏度</strong><br><br><img src="website/publish-ready/assets/sensitivity-demo.webp" width="290" alt="在设置里调整识别灵敏度"></td></tr>
+<tr><td align="center" width="50%"><strong>显示编号，再点选</strong><br><br><picture><source media="(prefers-reduced-motion: reduce)" srcset="website/publish-ready/assets/hero-home-demo-poster.jpg"><img src="website/publish-ready/assets/hero-home-demo.webp" width="230" alt="在桌面显示编号，说点击三打开言出法随"></picture></td>
+<td align="center" width="50%"><strong>逐级选择网格</strong><br><br><picture><source media="(prefers-reduced-motion: reduce)" srcset="website/publish-ready/assets/grid-targeting-poster.jpg"><img src="website/publish-ready/assets/grid-targeting.webp" width="230" alt="用网格缩小范围并点击目标"></picture></td></tr>
+<tr><td align="center"><strong>听写和改字</strong><br><br><picture><source media="(prefers-reduced-motion: reduce)" srcset="website/publish-ready/assets/voice-input-demo-poster.jpg"><img src="website/publish-ready/assets/voice-input-demo.webp" width="230" alt="把很开心改成很高兴"></picture></td>
+<td align="center"><strong>调节识别灵敏度</strong><br><br><picture><source media="(prefers-reduced-motion: reduce)" srcset="website/publish-ready/assets/sensitivity-demo-poster.jpg"><img src="website/publish-ready/assets/sensitivity-demo.webp" width="290" alt="在设置里调整识别灵敏度"></picture></td></tr>
 </table>
 
 </details>
@@ -52,7 +62,7 @@
 <details>
 <summary><strong>安装、升级与后台设置</strong></summary>
 
-- [下载 v0.59.21 正式版](https://github.com/qbhugo666/YanChuFaSui/releases/download/v0.59.21/VoiceControl-v0.59.21.apk)（约 263 MB），支持 ARM64 和 ARMv7 设备。安装包内含离线语音模型，日常使用无需注册或提前录入个人发音。
+- [下载 v0.59.22 正式版](https://github.com/qbhugo666/YanChuFaSui/releases/download/v0.59.22/VoiceControl-v0.59.22.apk)（约 263 MB），支持 ARM64 和 ARMv7 设备。安装包内含离线语音模型，日常使用无需注册或提前录入个人发音。
 - 旧正式版可用相同签名的新版覆盖升级。调试版和正式版签名不同，不能直接覆盖。更换安装包前请先备份个人配置。
 - 如果切换应用后聆听中断，按机型提示检查自启动和电池优化。普通控制无需电脑，部分设备的无障碍自动恢复需要首次用电脑授权。
 - 能否直接点选、编辑或调节滑块，取决于应用提供的无障碍信息。截屏需要 Android 9 及以上。通话中能否同时声控，取决于设备和应用是否支持共享收音。
@@ -72,7 +82,7 @@
 | 平均断句等待 | 489 毫秒 | 381 毫秒 |
 | 干扰语音误判 | 39 次 | 6 次 |
 
-前两项来自同一人的开发样本，对比本版优化前后，灵敏度为 5 档。后两项用合成语音对比 v0.59.3 和 v0.59.21。断句等待只计从声音结束到判定说完的时间，不含识别和页面响应。不同人的声音、设备和环境会影响实际表现。
+前两项来自同一人的开发样本，对比 v0.59.21 优化前后，灵敏度为 5 档。后两项用合成语音对比 v0.59.3 和 v0.59.21。断句等待只计从声音结束到判定说完的时间，不含识别和页面响应。不同人的声音、设备和环境会影响实际表现。
 
 </details>
 
@@ -82,14 +92,27 @@
 
 <p>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/shortcut-dark.webp">
-    <img src="docs/readme/shortcut.webp" width="100%" alt="快捷操作示例，打开微信 → 点击发现 → 进入朋友圈">
+    <source media="(prefers-color-scheme: dark) and (prefers-reduced-motion: reduce)" srcset="docs/readme/shortcut-dark.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/readme/shortcut.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/motion/shortcut-dark.webp">
+    <img src="docs/readme/motion/shortcut.webp" width="100%" alt="录好快捷操作后说「执行看朋友圈」，手机依次打开微信、点选发现、进入朋友圈。">
   </picture>
 </p>
 
 **快捷操作**可以串起多个应用里的步骤。若只想把「返回」说成「退一步」，在**自定义指令**里设置即可。
 
 ## 常用口令
+
+选中输入框，说 **「输入」** 开始听写。想把约定时间从周六改到周日，直接说 **「把周六改成周日」**。
+
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark) and (prefers-reduced-motion: reduce)" srcset="docs/readme/dictation-dark.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/readme/dictation.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/motion/dictation-dark.webp">
+    <img src="docs/readme/motion/dictation.webp" width="100%" alt="先听写「周六下午见」，再说「把周六改成周日」。输入框里的文字变为「周日下午见」。">
+  </picture>
+</p>
 
 <table>
   <thead><tr><th align="left" width="172">动作</th><th align="left" width="720">可以这样说</th></tr></thead>
@@ -113,7 +136,8 @@
 - **选择与点击**　先说「第八格」，再说「第二格」，只会在第八格里继续细分。「点击二」会直接点击当前的 2 号格。「轻点」点击当前选区中心。
 - **浏览**　说「向上摇移」可小幅调整位置。还可以说「双击」「双指放大」「双指缩小」。
 - **文字**　一次可删除光标前的 1 到 50 个字。字数不足时保留原文。常用词可以加入个人词典，词典和自定义指令可导出备份。
-- **系统**　「最近任务」「控制中心」「通知中心」「增加音量」「降低音量」「截屏」「锁屏」。
+- **系统**　「最近任务」「控制中心」「通知中心」「增加音量」「降低音量」「截图」或「截屏」「锁屏」。
+- **聆听反馈**　声波随音量从 5 条展开至 9 条。说「截图」时，顶部胶囊会暂时隐去，画面中的编号和网格会保留。
 - **重复**　最多重复十次。使用记录中的「已全部派发」表示动作请求已发出，实际结果请看页面。
 
 [查看内置命令词表](app/src/main/assets/commands.json)
@@ -124,8 +148,12 @@
 
 <p>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/lab-dark.webp">
-    <img src="docs/readme/lab.webp" width="100%" alt="自定义 AI 助手。支持看屏问答和记忆操作。可选 DeepSeek、Kimi、智谱等模型。">
+    <source media="(prefers-color-scheme: dark) and (prefers-reduced-motion: reduce)" srcset="docs/readme/lab-dark.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/readme/lab.webp">
+    <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="docs/readme/motion/lab-mobile-dark.webp">
+    <source media="(max-width: 640px)" srcset="docs/readme/motion/lab-mobile.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/motion/lab-dark.webp">
+    <img src="docs/readme/motion/lab.webp" width="100%" alt="对小助手说「帮我找到调字号的地方」。它打开系统设置，进入显示与亮度，停在字体样式和大小页面。">
   </picture>
 </p>
 

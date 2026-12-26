@@ -1,6 +1,6 @@
 """Compare the two endpoint times with the APK's local models and Kotlin admission rule.
 
-After :app:compileDebugUnitTestKotlin, pass the private HTML report, optionally --all
+After :app:compileDebugUnitTestKotlin, pass one archive day or the private HTML report, optionally --all
 for the rest of the local archive. No network, device actions or transcript outputs.
 """
 import argparse
@@ -13,7 +13,7 @@ import wave
 
 import numpy as np
 
-from check_command_audio import ASSETS, ROOT, classpath, sh
+from check_command_audio import ASSETS, ROOT, classpath, endpoint_input, original_segment, sh
 from check_recorded_commands import read_manifest, recording_path, load_audio
 from collect_test_audio import check_wav, sample_info
 
@@ -57,12 +57,13 @@ def play(files, proc, model):
         early = detector(early_gap, threshold, shortest, longest)
         pending = None
         data = np.pad(samples, (0, 16000 + (-len(samples) - 16000) % frame))
-        for j, block in enumerate(data.reshape(-1, frame)):
+        detected = endpoint_input(proc.stdin, proc.stdout, data, frame)
+        for j, block in enumerate(detected.reshape(-1, frame)):
             primary.accept_waveform(block)
             early.accept_waveform(block)
             while not early.empty():
                 flags = int(not primary.empty()) + 2 * int(primary.is_speech_detected())
-                start, clip = early.front.start, early.front.samples
+                start, clip = original_segment(early.front, detected, data)
                 early.pop()
                 if event(bytes((1, flags)), start, clip):
                     if media or pending is not None:
@@ -70,7 +71,7 @@ def play(files, proc, model):
                     pending = (j, start, clip, *inference(clip))
                     stats["prepared"] += 1
             while not primary.empty():
-                start, clip = primary.front.start, primary.front.samples
+                start, clip = original_segment(primary.front, detected, data)
                 primary.pop()
                 hit = event(b"\x02", start, clip)
                 stats["primary"] += 1
@@ -107,16 +108,23 @@ def main():
     parser.add_argument("report", type=Path)
     parser.add_argument("--all", action="store_true", help="Also check the remaining WAV files at this sensitivity")
     args = parser.parse_args()
-    folder = args.report.resolve().parent
-    references = set()
-    for case in read_manifest(args.report):
-        load_audio(folder, case)
-        references.add(recording_path(folder, case))
+    if args.report.is_dir():
+        if args.all:
+            parser.error("--all only applies to a labelled HTML report")
+        folder = args.report.resolve()
+        references = {p for p in folder.glob("*.wav")
+                      if p.resolve().is_relative_to(folder) and sample_info(p.name)}
+    else:
+        folder = args.report.resolve().parent
+        references = set()
+        for case in read_manifest(args.report):
+            load_audio(folder, case)
+            references.add(recording_path(folder, case))
     levels = {sample_info(f.name)[2] for f in references}
     if len(levels) != 1:
         raise ValueError("Expected one sensitivity for the comparison")
     level = levels.pop()
-    batches = {"labelled files": sorted(references)}
+    batches = {"recordings" if args.report.is_dir() else "labelled files": sorted(references)}
     if args.all:
         batches["other files"] = sorted(p for p in folder.glob("*/*.wav")
             if p.resolve().is_relative_to(folder) and p.resolve() not in references and

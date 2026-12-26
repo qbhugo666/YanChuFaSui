@@ -115,12 +115,18 @@ class SpeechAuditTest {
     }
 
     @Test fun endToRouteTimingIsAnEstimateAndDoesNotCountRecognitionTwice() {
-        val capture = SpeechAudit.Capture(asrMs = 50, queuedAtMs = 990, estimatedTailMs = 420, segmentAtMs = 930)
+        val capture = SpeechAudit.Capture(asrMs = 50, queuedAtMs = 990, estimatedTailMs = 420, segmentAtMs = 930,
+            endpointAdjusted = true, previewReused = false)
         val timing = SpeechAudit.Recorder("u1", context, capture, null, "assets", 1000)
             .json(null).getJSONObject("timing")
         assertEquals(420, timing.getInt("estimated_tail_ms"))
         assertEquals(490, timing.getInt("estimated_end_to_route_ms"))
-        assertTrue(recorder().json(null).getJSONObject("timing").isNull("estimated_end_to_route_ms"))
+        assertTrue(timing.getBoolean("endpoint_adjusted"))
+        assertFalse(timing.getBoolean("preview_reused"))
+        val unavailable = recorder().json(null).getJSONObject("timing")
+        assertTrue(unavailable.isNull("estimated_end_to_route_ms"))
+        assertFalse(unavailable.has("endpoint_adjusted"))
+        assertFalse(unavailable.has("preview_reused"))
     }
 
     @Test fun modesSwitchSnapshotAndTimingsAreFactsWithoutChangingGuards() {

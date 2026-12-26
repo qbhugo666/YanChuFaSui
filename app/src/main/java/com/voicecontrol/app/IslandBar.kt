@@ -3,8 +3,10 @@ package com.voicecontrol.app
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
 import android.graphics.text.LineBreaker
 import android.os.Build
@@ -13,6 +15,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -36,16 +39,17 @@ class IslandBar(private val context: Context, private val restoreStatus: () -> U
         gravity = Gravity.CENTER_HORIZONTAL
     }
 
-    private val pillView: LinearLayout
+    private val pillView: CapsuleRow
     private val pillText: TextView
     internal companion object { const val WINDOW_TITLE = "言出法随 · 聆听胶囊" }
     private val meter: LinearLayout
+    private val microphone = MicIconView(context)
     private val waveView: WaveView
     private val compactWidth: Int
     private val compactHeight: Int
     private var showingWave = false
     private var compact = true
-    private val pillBg = GradientDrawable()
+    private val quietInset = dp(6).toFloat()
     private var shownColor = CapsuleFeedback.Tone.BLUE
     private val blue = intArrayOf(0xFF266EEB.toInt(), 0xFF1E5ED8.toInt())
     private val amber = intArrayOf(0xFFB06009.toInt(), 0xFFA45207.toInt())
@@ -55,7 +59,7 @@ class IslandBar(private val context: Context, private val restoreStatus: () -> U
         waveView = WaveView(context)
         meter = LinearLayout(context).apply {
             gravity = Gravity.CENTER
-            addView(MicIconView(context), dp(18), dp(18))
+            addView(microphone, dp(18), dp(18))
             addView(waveView, LinearLayout.LayoutParams(dp(30), dp(22)).apply { marginStart = dp(6) })
         }
         pillText = TextView(context).apply {
@@ -69,15 +73,14 @@ class IslandBar(private val context: Context, private val restoreStatus: () -> U
             if (Build.VERSION.SDK_INT >= 29) breakStrategy = LineBreaker.BREAK_STRATEGY_BALANCED
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
-        // 2026-12-23 按四个汉字预留位置，常用口令与原来 82 dp 的聆听胶囊等宽。
-        // 字号跟随系统。只给确实放不下的提示和助手答复换行，不做逐帧窗口缩放。
+        // 窗口按四个汉字和完全展开的声波预留空间。短反馈沿用静默宽度，字号跟随系统。
         compactWidth = maxOf(dp(58), kotlin.math.ceil(pillText.paint.measureText("向右滑动")).toInt() + dp(2))
         compactHeight = maxOf(dp(22), pillText.lineHeight + dp(2))
         val slot = FrameLayout(context).apply {
             addView(meter, FrameLayout.LayoutParams(compactWidth, compactHeight, Gravity.CENTER))
             addView(pillText, FrameLayout.LayoutParams(compactWidth, compactHeight, Gravity.CENTER))
         }
-        pillView = LinearLayout(context).apply {
+        pillView = CapsuleRow(pillText, blue).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             minimumHeight = dp(34)
@@ -90,20 +93,65 @@ class IslandBar(private val context: Context, private val restoreStatus: () -> U
             TestAudio.attachIndicator(this)
             addView(slot, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-            pillBg.apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(100).toFloat()
-                orientation = GradientDrawable.Orientation.TL_BR
-                colors = blue
-                setStroke(1, 0x38FFFFFF)
-            }
-            background = pillBg
-            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                val radius = dp(if (!compact && pillText.lineCount > 1) 17 else 100).toFloat()
-                if (pillBg.cornerRadius != radius) pillBg.cornerRadius = radius
-            }
         }
         root.addView(pillView)
+        waveView.onSpreadChanged = ::updateWaveWidth
+        meter.animate().setUpdateListener { updateWaveWidth() }
+    }
+
+    // 保留文字占位和窗口尺寸。只移动麦克风和录音点，让声波中心、图标间距都稳定。
+    private fun updateWaveWidth() {
+        // 只有正在显示的声波能撑开底板。说完后切换为短文字不会再伸长一次。
+        val inset = if (compact) quietInset * (1f - waveView.spread * meter.alpha) else 0f
+        pillView.inset = inset
+        val offset = if (meter.layoutDirection == View.LAYOUT_DIRECTION_RTL) -inset else inset
+        microphone.translationX = offset
+        if (pillView.childCount > 1) pillView.getChildAt(0).translationX = offset
+    }
+
+    /** 动画只重绘圆角矩形。渐变仅在窗口尺寸或提示颜色变化时创建。 */
+    private class CapsuleRow(private val label: TextView, private var colors: IntArray) : LinearLayout(label.context) {
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1f
+            color = 0x38FFFFFF
+        }
+        private val maxRadius = resources.displayMetrics.density * 17f
+        var inset = 0f
+            set(value) {
+                if (field == value) return
+                field = value
+                invalidate()
+            }
+
+        init { setWillNotDraw(false) }
+
+        fun tint(value: IntArray) {
+            colors = value
+            updateGradient()
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            updateGradient()
+        }
+
+        private fun updateGradient() {
+            if (width <= 0 || height <= 0) return
+            fill.shader = LinearGradient(0f, 0f, width.toFloat(), height.toFloat(),
+                colors[0], colors[1], Shader.TileMode.CLAMP)
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val edge = inset + .5f
+            val half = (height - 1) * .5f
+            val r = if (label.visibility == View.VISIBLE && label.lineCount > 1) minOf(half, maxRadius) else half
+            canvas.drawRoundRect(edge, .5f, width - edge, height - .5f, r, r, fill)
+            canvas.drawRoundRect(edge, .5f, width - edge, height - .5f, r, r, stroke)
+            super.onDraw(canvas)
+        }
     }
 
     /** 构建悬浮窗参数（由宿主服务 addView，类型沿用 TYPE_ACCESSIBILITY_OVERLAY） */
@@ -123,6 +171,38 @@ class IslandBar(private val context: Context, private val restoreStatus: () -> U
         }
 
     fun showVoiceLevel(level: Float) = waveView.offer(level)
+
+    // 只隐去内容，不动常亮标志、窗口尺寸、编号、网格或会话状态。
+    private val capture = CapsuleCapture(
+        visible = { pillView.visibility = if (it) View.VISIBLE else View.INVISIBLE },
+        afterDraw = ::afterTransparentFrame,
+        schedule = { task, ms -> mainHandler.postDelayed(task, ms) },
+        remove = { mainHandler.removeCallbacks(it) }
+    )
+
+    internal fun screenshot(send: () -> Boolean, rejected: () -> Unit): Boolean {
+        if (!active || disposed || !root.isAttachedToWindow || !root.isShown) return send()
+        return capture.request(send, rejected)
+    }
+
+    private fun afterTransparentFrame(ready: Runnable): () -> Unit {
+        val tree = root.viewTreeObserver
+        root.invalidate()
+        if (Build.VERSION.SDK_INT >= 29 && root.isHardwareAccelerated) {
+            tree.registerFrameCommitCallback(ready)
+            return { if (tree.isAlive) tree.unregisterFrameCommitCallback(ready) }
+        }
+        // 软件绘制在本次遍历结束时提交。Android 9 硬件绘制则等下一帧，不能在 onDraw 内就截。
+        val listener = ViewTreeObserver.OnDrawListener {
+            if (root.isHardwareAccelerated) root.postOnAnimation(ready)
+            else mainHandler.post(ready)
+        }
+        tree.addOnDrawListener(listener)
+        return {
+            if (tree.isAlive) tree.removeOnDrawListener(listener)
+            root.removeCallbacks(ready)
+        }
+    }
 
     internal fun update(text: String?, persistent: Boolean = false,
                         tone: CapsuleFeedback.Tone = CapsuleFeedback.Tone.BLUE) = onMain {
@@ -150,11 +230,11 @@ class IslandBar(private val context: Context, private val restoreStatus: () -> U
             shownColor == CapsuleFeedback.Tone.BLUE && root.isShown && root.isLaidOut && motionEnabled()
         if (shownColor != frame.tone) {
             shownColor = frame.tone
-            pillBg.colors = when (frame.tone) {
+            pillView.tint(when (frame.tone) {
                 CapsuleFeedback.Tone.RED -> red
                 CapsuleFeedback.Tone.AMBER -> amber
                 else -> blue
-            }
+            })
         }
         if (short != compact) {
             compact = short
@@ -181,8 +261,10 @@ class IslandBar(private val context: Context, private val restoreStatus: () -> U
         fun finishSwap() {
             outgoing.visibility = View.INVISIBLE
             if (!showingWave) waveView.setListening(false)
+            updateWaveWidth()
         }
         if (fade) {
+            updateWaveWidth()
             outgoing.animate().alpha(0f).setDuration(80L).withEndAction { finishSwap() }.start()
             incoming.animate().alpha(1f).setDuration(125L).start()
         } else {
@@ -201,6 +283,7 @@ class IslandBar(private val context: Context, private val restoreStatus: () -> U
 
     private fun stopFeedback() {
         active = false
+        capture.stop()
         mainHandler.removeCallbacks(revertRunnable)
         feedback.reset()
         waveView.setListening(false)
@@ -245,6 +328,7 @@ class IslandBar(private val context: Context, private val restoreStatus: () -> U
         onMain {
             if (disposed || active) return@onMain
             active = true
+            pillView.visibility = View.VISIBLE
             update(null, persistent = true)
             root.animate().cancel()
             root.visibility = View.VISIBLE
